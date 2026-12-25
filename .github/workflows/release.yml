@@ -16,7 +16,7 @@ permissions:
   contents: write
 
 env:
-  SDK_VERSION: v0.45
+  SDK_VERSION: v0.50
   TAG: ${{ github.event.inputs.tag || github.ref_name }}
 
 jobs:
