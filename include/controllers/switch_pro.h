@@ -44,11 +44,11 @@
 
 /* Button bitmask — byte 1 (shared) */
 #define SWITCH_BTN_MINUS     0x01
-#define SWITCH_BTN_PLUS      0x04
-#define SWITCH_BTN_RSTICK    0x08
-#define SWITCH_BTN_LSTICK    0x10
-#define SWITCH_BTN_HOME      0x20
-#define SWITCH_BTN_CAPTURE   0x40
+#define SWITCH_BTN_PLUS      0x02
+#define SWITCH_BTN_RSTICK    0x04
+#define SWITCH_BTN_LSTICK    0x08
+#define SWITCH_BTN_HOME      0x10
+#define SWITCH_BTN_CAPTURE   0x20
 
 /* Button bitmask — byte 2 (left side) */
 #define SWITCH_BTN_DPAD_DOWN  0x01
