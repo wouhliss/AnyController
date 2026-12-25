@@ -14,7 +14,10 @@ endif
 PS5_HOST ?= ps5
 PS5_PORT ?= 9021
 
-TARGET  = anycontroller.elf
+# Two payloads from one source: anycontroller.elf is USB only and never touches
+# the Bluetooth chip; anycontroller-bt.elf adds Bluetooth pads.
+TARGET    = anycontroller.elf
+TARGET_BT = anycontroller-bt.elf
 
 SRCS = \
     src/main.c \
@@ -24,7 +27,12 @@ SRCS = \
     src/controllers/xbox360.c \
     src/transport/usb.c
 
-OBJS = $(SRCS:.c=.o)
+SRCS_BT = $(SRCS) \
+    src/transport/bluetooth.c \
+    $(wildcard src/bluetooth/*.c)
+
+OBJS    = $(SRCS:%.c=build/usb/%.o)
+OBJS_BT = $(SRCS_BT:%.c=build/bt/%.o)
 
 CFLAGS += -Wall -Wextra -Werror \
           -std=c11 \
@@ -33,18 +41,31 @@ CFLAGS += -Wall -Wextra -Werror \
 
 LDFLAGS += -lkernel_sys
 
-.PHONY: all clean send
+.PHONY: all clean send send-bt
 
-all: $(TARGET)
+all: $(TARGET) $(TARGET_BT)
 
 $(TARGET): $(OBJS)
 	$(CC) -o $@ $^ $(LDFLAGS)
 
-%.o: %.c
-	$(CC) $(CFLAGS) -c -o $@ $<
+$(TARGET_BT): $(OBJS_BT)
+	$(CC) -o $@ $^ $(LDFLAGS)
+
+build/usb/%.o: %.c
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+
+build/bt/%.o: %.c
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) -DANYCONTROLLER_BLUETOOTH -MMD -MP -c -o $@ $<
+
+-include $(OBJS:.o=.d) $(OBJS_BT:.o=.d)
 
 clean:
-	rm -f $(OBJS) $(TARGET)
+	rm -rf build $(TARGET) $(TARGET_BT)
 
 send: $(TARGET)
 	python3 send_payload.py $(PS5_HOST) $(TARGET) $(PS5_PORT)
+
+send-bt: $(TARGET_BT)
+	python3 send_payload.py $(PS5_HOST) $(TARGET_BT) $(PS5_PORT)

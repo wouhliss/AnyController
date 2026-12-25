@@ -61,6 +61,13 @@ Vpad *vpad_create(uint32_t user_id)
     return vpad;
 }
 
+bool vpad_available(void)
+{
+    for (int i = 0; i < MAX_CONTROLLERS; i++)
+        if (!g_vpads[i].active) return true;
+    return false;
+}
+
 int vpad_submit_input(Vpad *vpad, const NormalizedInput *input)
 {
     if (!vpad || !vpad->active) return -1;

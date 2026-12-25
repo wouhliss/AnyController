@@ -8,6 +8,8 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/BallerIsLeet/AnyController" alt="License: GPL-3.0"></a>
 </p>
 
+> **This is a fork of [BallerIsLeet/AnyController](https://github.com/BallerIsLeet/AnyController).** It adds [Bluetooth](#bluetooth) and fixes the Switch Pro Controller's +, stick click, Home and Capture buttons, which were each mapped one button off. The upstream releases don't include these changes: [build this fork](#building) to get them.
+
 Use non-PlayStation controllers on a jailbroken PS5. AnyController is an ELF payload that reads a USB controller and registers it with the PS5 as a **virtual DualSense**, so the whole system sees a normal DualSense. That includes the home screen, the user picker, the PS button menu and every game, with no game patching.
 
 ## Supported controllers
@@ -15,6 +17,7 @@ Use non-PlayStation controllers on a jailbroken PS5. AnyController is an ELF pay
 | Controller | Connection | Status |
 |---|---|---|
 | Nintendo Switch Pro Controller (`057e:2009`) | USB cable | Working |
+| Nintendo Switch Pro Controller | Bluetooth | Working, [see below](#bluetooth) |
 | Xbox 360 / XInput controllers (`045e:028e`) | USB cable or 2.4GHz dongle | Working |
 | GameSir T4 Pro | 2.4GHz dongle (X-input mode) | Working |
 
@@ -22,7 +25,7 @@ Many third-party pads and dongles have an X-input mode that reports as an Xbox 3
 
 Up to 4 controllers can be connected at once. Each one becomes its own DualSense, so local co-op works alongside a real DualSense.
 
-Tested on PS5 firmware **13.60**.
+Tested on PS5 firmware **13.60** (upstream) and **14.22** (this fork).
 
 ## Requirements
 
@@ -31,7 +34,7 @@ Tested on PS5 firmware **13.60**.
 
 ## Download
 
-Get `anycontroller.elf` from the **[latest release](https://github.com/BallerIsLeet/AnyController/releases/latest)**. No toolchain is needed. Each release also has a `SHA256SUMS` file to verify the download, and an `anycontroller.elf.json` for Payload Manager.
+For the original USB-only version, get `anycontroller.elf` from the **[latest upstream release](https://github.com/BallerIsLeet/AnyController/releases/latest)**. No toolchain is needed. Each release also has a `SHA256SUMS` file to verify the download, and an `anycontroller.elf.json` for Payload Manager.
 
 ## Usage
 
@@ -43,6 +46,25 @@ Get `anycontroller.elf` from the **[latest release](https://github.com/BallerIsL
 2. A notification says AnyController is running. Plug in the controller. You'll get a "connected as DualSense" notification and the user picker, the same as with a real DualSense.
 
 Sending the payload again replaces the copy that's already running.
+
+## Bluetooth
+
+Bluetooth is in a separate payload, `anycontroller-bt.elf`. It does everything `anycontroller.elf` does and also pairs controllers through the PS5's own Bluetooth chip, with no dongle. The Bluetooth code comes from [AnyPad PS5](https://codeberg.org/elmonomalva0/Any-Pad-ps5) through its fork [WhateverPad](https://github.com/andrescera/WhateverPad). It has been tried on one console so far, on firmware 14.22.
+
+> **Don't let the DualSense switch off while this payload is using Bluetooth.** The chip is shared with the system, and a DualSense that switches off can end up blinking blue and unable to reconnect until the PS5 is restarted. Set **Settings → System → Power Saving → Set Time Until Controllers Turn Off → Don't Turn Off** first.
+
+1. Stop any other Bluetooth controller or headphone payload.
+2. Send `anycontroller-bt.elf`. It replaces a running `anycontroller.elf`.
+3. When the notification says so, put the controller in pairing mode within 60 seconds. On a Switch Pro Controller, press the small sync button next to the USB-C port.
+4. Pick a user when the PS5 asks.
+
+- **More controllers:** pair them in the same 60 seconds, or create an empty file `/data/anycontroller/pair` over FTP to open another window.
+- **Pairings last until the payload stops.** Until then a controller that was switched off reconnects by itself.
+- **If nobody pairs**, the chip is released about 30 seconds after the window closes.
+- **Rest mode:** Bluetooth is closed before rest and opened again after waking.
+- **Problems:** the log is `/data/anycontroller/bluetooth.log`. It contains your controllers' Bluetooth addresses.
+
+Other pads the Bluetooth host knows (DualShock 4, Xbox, 8BitDo and more) are listed in [WhateverPad's compatibility list](https://github.com/andrescera/WhateverPad/blob/main/COMPATIBILITY.md).
 
 ## Button mapping
 
@@ -68,14 +90,15 @@ Buttons are mapped **by position**, so the bottom face button is always Cross:
 
 ## Building
 
-Requires the PS5 payload SDK from **[ps5-payload-dev/sdk](https://github.com/ps5-payload-dev/sdk)**, v0.45 or newer. Its README covers installation (clang-18 and lld-18 on Linux or WSL).
+Requires the PS5 payload SDK from **[ps5-payload-dev/sdk](https://github.com/ps5-payload-dev/sdk)**, v0.45 or newer (v0.50 or newer for firmware 14.20 and 14.22). Its README covers installation (clang-18 and lld-18 on Linux or WSL).
 
 > The older `john-tornblom/ps5-payload-sdk` repository stopped being updated in 2024. Payloads built with it crash in their startup code under current ELF loaders.
 
 ```bash
 export PS5_PAYLOAD_SDK=/path/to/installed/sdk
 make
-make send PS5_HOST=<PS5_IP>
+make send PS5_HOST=<PS5_IP>      # USB only
+make send-bt PS5_HOST=<PS5_IP>   # USB and Bluetooth
 ```
 
 On Windows, `build_ps5.sh` runs the same build from WSL.
@@ -101,6 +124,7 @@ The [Release workflow](.github/workflows/release.yml) builds the payload and pub
 - **USB access:** the PS5 has no `uhid` device. Controllers appear only as FreeBSD `ugen` nodes (`/dev/usb/B.A.E`). AnyController identifies devices by their USB descriptor, detaches Sony's HID driver, claims the interface and reads reports from the interrupt endpoints. See [`src/transport/usb.c`](src/transport/usb.c).
 - **Switch Pro Controller:** over USB it drops off the bus every second or so until the host sends the USB handshake and the "no timeout" command. The driver sends the same sequence as Linux's `hid-nintendo`, then enables full 0x30 reports and the motion sensor. See [`src/controllers/switch_pro.c`](src/controllers/switch_pro.c).
 - **Xbox 360 / XInput:** standard 20-byte input reports. The driver sends the player-LED command on connect, which also makes multi-mode dongles stay in X-input mode instead of cycling. See [`src/controllers/xbox360.c`](src/controllers/xbox360.c).
+- **Bluetooth:** the HCI endpoints of the internal chip (`/dev/ugen0.2`) are read alongside Sony's driver, without detaching it. Each packet goes to whichever reader is first, so the host keeps many reads pending and retries what it misses. See [`src/transport/bluetooth.c`](src/transport/bluetooth.c) and [`src/bluetooth/`](src/bluetooth/NOTICE.md).
 - **Brief drops:** if a controller drops off USB, its virtual DualSense is kept for 3 seconds. A quick reconnect then resumes on the same pad, without a disconnect or user re-pick.
 
 ### Adding a controller
@@ -119,7 +143,6 @@ AnyController logs to the kernel log. With a klog server running on the console 
 
 ## Not yet supported
 
-- Bluetooth controllers
 - Rumble from games, and the light bar
 - Motion controls (gyro)
 - Other controller families (Xbox One/Series, DualShock 4, generic HID gamepads)
@@ -128,6 +151,8 @@ AnyController logs to the kernel log. With a klog server running on the console 
 ## Credits
 
 - [FGG-XSense](https://github.com/FGGstore/FGG-XSense): discovery of the `/dev/hid` virtual pad interface
+- [AnyPad PS5](https://codeberg.org/elmonomalva0/Any-Pad-ps5) by elmonomalvad0 and its fork [WhateverPad](https://github.com/andrescera/WhateverPad): the Bluetooth host
+- [ps5-wireless-pads](https://github.com/AngelLopezTorres/ps5-wireless-pads) and PadBridge PS5: rest-mode handling
 - [ps5-payload-dev](https://github.com/ps5-payload-dev): the payload SDK, ELF loader and klog server
 - [dekuNukem/Nintendo_Switch_Reverse_Engineering](https://github.com/dekuNukem/Nintendo_Switch_Reverse_Engineering): Switch controller protocol
 - Linux `hid-nintendo` and `xpad` drivers: reference handshake sequences

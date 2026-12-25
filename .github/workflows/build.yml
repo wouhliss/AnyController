@@ -36,10 +36,12 @@ jobs:
         run: |
           export PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
           make
-          file anycontroller.elf
+          file anycontroller.elf anycontroller-bt.elf
 
       - uses: actions/upload-artifact@v4
         with:
           name: anycontroller-${{ github.sha }}
-          path: anycontroller.elf
+          path: |
+            anycontroller.elf
+            anycontroller-bt.elf
           if-no-files-found: error

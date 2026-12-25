@@ -9,6 +9,9 @@
 #include "../include/controller.h"
 #include "../include/vpad.h"
 #include "../include/transport/usb.h"
+#ifdef ANYCONTROLLER_BLUETOOTH
+#include "../include/transport/bluetooth.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,6 +29,18 @@
 
 #define PID_FILE        "/data/anycontroller.pid"
 #define SCAN_EVERY_N    3   /* frames between USB rescans (~25ms) */
+
+/* How long to wait for a replaced instance to exit. The Bluetooth build has
+ * pads to disconnect and chip settings to put back, and gives up on that
+ * after STOP_MAX_S. */
+#define STOP_MAX_S      10
+#define TAKEOVER_MS     12000
+
+#ifdef ANYCONTROLLER_BLUETOOTH
+#define BUILD_NAME      " (USB + Bluetooth)"
+#else
+#define BUILD_NAME      ""
+#endif
 
 typedef struct {
     char useless1[45];
@@ -89,7 +104,7 @@ static void take_over_previous_instance(void)
             is_payload_process(old)) {
             klog_printf("[AnyController] stopping previous instance pid=%d\n", old);
             kill(old, SIGTERM);
-            for (int i = 0; i < 50 && kill(old, 0) == 0; i++)
+            for (int i = 0; i < TAKEOVER_MS / 20 && kill(old, 0) == 0; i++)
                 usleep(20000);
         }
         fclose(f);
@@ -189,7 +204,7 @@ static int pick_slot(const ControllerDriver *drv)
             return i;
     for (int i = 0; i < MAX_CONTROLLERS; i++)
         if (controllers[i].state != CTRL_STATE_CONNECTED &&
-            !stats[i].grace_deadline_us && !vpads[i])
+            !stats[i].grace_deadline_us && !vpads[i] && vpad_available())
             return i;
     return -1;
 }
@@ -344,6 +359,38 @@ static void poll_slot(int i, uint64_t now)
     }
 }
 
+/* One round of USB work, at most every POLL_INTERVAL_US. Also called by the
+ * Bluetooth host while it waits for the chip. */
+static void service_usb(void)
+{
+    static uint64_t next_us;
+    static unsigned frame;
+
+    uint64_t now = get_time_us();
+    if (!running || now < next_us)
+        return;
+    /* A little early, so a sleep of one interval never lands just before it. */
+    next_us = now + POLL_INTERVAL_US - 500;
+
+    if (frame++ % SCAN_EVERY_N == 0)
+        attach_new_controllers();
+
+    for (int i = 0; i < MAX_CONTROLLERS; i++)
+        if (controllers[i].state == CTRL_STATE_CONNECTED)
+            poll_slot(i, now);
+    expire_grace(now);
+}
+
+#ifdef ANYCONTROLLER_BLUETOOTH
+/* A chip that stopped answering must not keep the process, and with it the
+ * chip, alive. The kernel frees both on exit. */
+static void stop_timeout(int sig)
+{
+    (void)sig;
+    _exit(0);
+}
+#endif
+
 int main(void)
 {
     signal(SIGINT,  signal_handler);
@@ -367,22 +414,23 @@ int main(void)
     for (int i = 0; i < MAX_CONTROLLERS; i++)
         controllers[i].fd = -1;
 
-    notify("AnyController v%d.%d.%d running - plug in a controller",
+    notify("AnyController v%d.%d.%d" BUILD_NAME " running - plug in a controller",
            ANYCONTROLLER_VERSION_MAJOR, ANYCONTROLLER_VERSION_MINOR,
            ANYCONTROLLER_VERSION_PATCH);
 
-    unsigned frame = 0;
+#ifdef ANYCONTROLLER_BLUETOOTH
+    const BtHooks bt_hooks = { notify, service_usb };
+    bt_init(&bt_hooks);
+#endif
+
     while (running) {
         uint64_t frame_start = get_time_us();
 
-        if (frame++ % SCAN_EVERY_N == 0)
-            attach_new_controllers();
-
-        for (int i = 0; i < MAX_CONTROLLERS; i++)
-            if (controllers[i].state == CTRL_STATE_CONNECTED)
-                poll_slot(i, frame_start);
-        expire_grace(frame_start);
-
+        service_usb();
+#ifdef ANYCONTROLLER_BLUETOOTH
+        if (bt_poll(4))
+            continue;
+#endif
         uint64_t elapsed = get_time_us() - frame_start;
         if (elapsed < POLL_INTERVAL_US)
             usleep(POLL_INTERVAL_US - elapsed);
@@ -392,6 +440,11 @@ int main(void)
     for (int i = 0; i < MAX_CONTROLLERS; i++)
         if (controllers[i].state == CTRL_STATE_CONNECTED || vpads[i])
             drop_slot(i, "shutdown");
+#ifdef ANYCONTROLLER_BLUETOOTH
+    signal(SIGALRM, stop_timeout);
+    alarm(STOP_MAX_S);
+    bt_shutdown();
+#endif
     vpad_shutdown();
     usb_shutdown();
     notify("AnyController stopped");

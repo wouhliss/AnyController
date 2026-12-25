@@ -89,6 +89,9 @@ int vpad_init(void);
 /* Register a virtual DualSense owned by user_id. NULL on failure (errno set). */
 Vpad *vpad_create(uint32_t user_id);
 
+/* Whether vpad_create has a free pad to give (USB and Bluetooth share them). */
+bool vpad_available(void);
+
 /* Translate and submit one frame of input. Returns 0 on success. */
 int vpad_submit_input(Vpad *vpad, const NormalizedInput *input);
 
