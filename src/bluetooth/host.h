@@ -19,7 +19,7 @@
 #include "hci.h"
 #include "pad.h"
 
-#define HOST_MAX_PADS 4
+#define HOST_MAX_PADS 6     /* AnyController: 6, so that Joy-Con pairs leave room for others */
 
 typedef struct host host_t;
 

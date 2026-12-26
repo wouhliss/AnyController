@@ -102,4 +102,10 @@ const ControllerDriver *switch_pro_get_driver(void);
 /* Run the initialization sequence (enable IMU, full reports, LEDs) */
 int switch_pro_setup(Controller *ctrl);
 
+/* The neutral rumble report sent as a keepalive */
+int switch_pro_build_output(Controller *ctrl,
+                            uint8_t large_motor, uint8_t small_motor,
+                            uint8_t r, uint8_t g, uint8_t b,
+                            uint8_t *buf, int max_len);
+
 #endif /* SWITCH_PRO_H */

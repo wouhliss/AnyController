@@ -17,6 +17,9 @@ Use non-PlayStation controllers on a jailbroken PS5. AnyController is an ELF pay
 | Controller | Connection | Status |
 |---|---|---|
 | Nintendo Switch Pro Controller | USB or Bluetooth | Working |
+| Joy-Con (L) and (R), as a pair or one each, held sideways | Bluetooth | Not tested yet |
+| Nintendo Switch Online SNES, N64 and Mega Drive / Genesis controllers | USB or Bluetooth | Not tested yet |
+| Nintendo Switch Online NES controllers, Wii U Pro Controller, Wii Remote | Bluetooth | Not tested yet |
 | Xbox 360 / XInput controllers | USB cable or 2.4GHz dongle | Working |
 | GameSir T4 Pro | 2.4GHz dongle (X-input mode) | Working |
 | Other XInput controllers and dongles, any brand | USB | Not tested yet |
@@ -55,12 +58,22 @@ Sending the payload again replaces the copy that's already running.
 
 There is no pairing menu. While the PS5 is awake, AnyController looks for controllers in pairing mode every 13 seconds or so and connects the ones it finds, usually within half a minute. It ignores them in rest mode.
 
-- **Adding another controller:** put down the Bluetooth controllers already connected for 10 seconds first. Nobody is searched for while one is being played with, because searching costs them air time.
+- **Several controllers:** pair them one after another, each within a minute of the last. Later on, put down the Bluetooth controllers already connected for 10 seconds first: searching slows them down, so it isn't done while someone is playing.
 - **Any controller in pairing mode nearby is picked up**, including one you meant to pair with something else.
 - **Pairings last until the payload stops.** Until then a controller that was switched off reconnects when switched on. After 10 minutes off it may need pairing again.
 - **Switching a controller off:** it is switched off when the payload stops and when the PS5 goes to rest mode. Disconnecting it from the PS5 menu should do the same (not confirmed on a console yet). On a Switch Pro Controller you can also press the sync button once.
 - **Turning Bluetooth off:** create an empty file `/data/anycontroller/no_bluetooth` and send the payload again. USB controllers keep working.
 - **Problems:** the log is `/data/anycontroller/bluetooth.log`. It contains your controllers' Bluetooth addresses.
+
+### Joy-Cons
+
+Hold the small button on the rail until the lights run, on one Joy-Con and then on the other. A left and a right one become **one controller**. One alone is a small controller held sideways, with SL and SR as L1 and R1.
+
+- **Split a pair** for two players: hold SL + SR on either one for a second.
+- **Join them again:** hold L + ZL on the left one and R + ZR on the right one for two seconds.
+- **PS button:** Home on the right one. A left Joy-Con alone has no Home button, so press − and Capture together. SNES and NES controllers don't have one either: press Select and Start together.
+
+The Joy-Con charging grip only charges them: they connect over Bluetooth. Switch 2 controllers and the GameCube adapter are not supported.
 
 ### The DualSense blinking blue
 

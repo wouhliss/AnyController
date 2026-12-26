@@ -226,10 +226,10 @@ static int build_subcmd(SwitchProPrivate *priv, uint8_t subcmd,
     return total;
 }
 
-static int switch_pro_build_output(Controller *ctrl,
-                                   uint8_t large_motor, uint8_t small_motor,
-                                   uint8_t r, uint8_t g, uint8_t b,
-                                   uint8_t *buf, int max_len)
+int switch_pro_build_output(Controller *ctrl,
+                            uint8_t large_motor, uint8_t small_motor,
+                            uint8_t r, uint8_t g, uint8_t b,
+                            uint8_t *buf, int max_len)
 {
     SwitchProPrivate *priv = ctrl->priv;
     (void)r; (void)g; (void)b;

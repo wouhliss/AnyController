@@ -390,6 +390,7 @@ static const uint16_t switch_ids[][2] = {
 #define SWITCH_CAL_MAX    1000      /* ... and how far from 2048 the rest position may be */
 
 typedef struct {
+    uint16_t pid;                   /* AnyController: which of the ids above */
     uint8_t counter;
     uint8_t cal_n, cal_done;
     int16_t off[4];                 /* resting offset of lx, ly, rx, ry */
@@ -443,6 +444,134 @@ static void switch_sticks(switch_ctx *c, const uint8_t *l, const uint8_t *r, pad
     st->ry = switch_axis(raw[3] - c->off[3], 1);
 }
 
+/* ---- the Nintendo Switch Online pads (AnyController) --------------------------
+ *
+ * Same full report, but each reuses the Pro Controller's button bits its own
+ * way (as Linux's hid-nintendo lists them), and most have no sticks: what they
+ * send there means nothing and is not used. */
+
+static void switch_setup(void *ctx, uint16_t vid, uint16_t pid)
+{
+    (void)vid;
+    ((switch_ctx *)ctx)->pid = pid;
+}
+
+static uint32_t switch_dpad(uint8_t left)
+{
+    uint32_t b = 0;
+
+    if (left & 0x01) b |= PAD_DOWN;
+    if (left & 0x02) b |= PAD_UP;
+    if (left & 0x04) b |= PAD_RIGHT;
+    if (left & 0x08) b |= PAD_LEFT;
+    return b;
+}
+
+/* Pads with no Home button: - and + together are PS. */
+static uint32_t select_start_is_ps(uint32_t b)
+{
+    const uint32_t both = PAD_CREATE | PAD_OPTIONS;
+
+    return (b & both) == both ? (b & ~both) | PAD_PS : b;
+}
+
+static uint32_t snes_buttons(const uint8_t *r)
+{
+    uint32_t b = switch_dpad(r[5]);
+
+    if (r[3] & 0x04) b |= PAD_CROSS;                /* B */
+    if (r[3] & 0x08) b |= PAD_CIRCLE;               /* A */
+    if (r[3] & 0x01) b |= PAD_SQUARE;               /* Y */
+    if (r[3] & 0x02) b |= PAD_TRIANGLE;             /* X */
+    if (r[5] & 0x40) b |= PAD_L1;
+    if (r[3] & 0x40) b |= PAD_R1;
+    if (r[5] & 0x80) b |= PAD_L2;
+    if (r[3] & 0x80) b |= PAD_R2;
+    if (r[4] & 0x01) b |= PAD_CREATE;               /* Select */
+    if (r[4] & 0x02) b |= PAD_OPTIONS;              /* Start */
+    return select_start_is_ps(b);
+}
+
+static uint32_t nes_buttons(const uint8_t *r)
+{
+    uint32_t b = switch_dpad(r[5]);
+
+    if (r[3] & 0x08) b |= PAD_CROSS;                /* A */
+    if (r[3] & 0x04) b |= PAD_SQUARE;               /* B, on its left */
+    if (r[5] & 0x40) b |= PAD_L1;
+    if (r[3] & 0x40) b |= PAD_R1;
+    if (r[4] & 0x01) b |= PAD_CREATE;
+    if (r[4] & 0x02) b |= PAD_OPTIONS;
+    return select_start_is_ps(b);
+}
+
+static uint32_t megadrive_buttons(const uint8_t *r)
+{
+    uint32_t b = switch_dpad(r[5]);
+
+    if (r[3] & 0x08) b |= PAD_SQUARE;               /* A */
+    if (r[3] & 0x04) b |= PAD_CROSS;                /* B */
+    if (r[3] & 0x40) b |= PAD_CIRCLE;               /* C */
+    if (r[3] & 0x02) b |= PAD_L1;                   /* X */
+    if (r[3] & 0x01) b |= PAD_TRIANGLE;             /* Y */
+    if (r[5] & 0x40) b |= PAD_R1;                   /* Z */
+    if (r[3] & 0x80) b |= PAD_CREATE;               /* Mode */
+    if (r[4] & 0x02) b |= PAD_OPTIONS;              /* Start */
+    if (r[4] & 0x10) b |= PAD_PS;
+    if (r[4] & 0x20) b |= PAD_TOUCHPAD;
+    return b;
+}
+
+/* The C buttons are the right stick, as games made for one expect. */
+static uint32_t n64_buttons(const uint8_t *r, pad_state *st)
+{
+    uint32_t b = switch_dpad(r[5]);
+
+    if (r[3] & 0x08) b |= PAD_CROSS;                /* A */
+    if (r[3] & 0x04) b |= PAD_CIRCLE;               /* B */
+    if (r[5] & 0x80) b |= PAD_L2;                   /* Z */
+    if (r[4] & 0x08) b |= PAD_R2;                   /* ZR */
+    if (r[5] & 0x40) b |= PAD_L1;
+    if (r[3] & 0x40) b |= PAD_R1;
+    if (r[4] & 0x02) b |= PAD_OPTIONS;              /* Start */
+    if (r[4] & 0x10) b |= PAD_PS;
+    if (r[4] & 0x20) b |= PAD_TOUCHPAD;
+    st->rx = st->ry = 128;
+    if (r[3] & 0x02) st->rx = 0;                    /* C left */
+    if (r[4] & 0x01) st->rx = 255;                  /* C right */
+    if (r[3] & 0x01) st->ry = 0;                    /* C up */
+    if (r[3] & 0x80) st->ry = 255;                  /* C down */
+    return b;
+}
+
+static void switch_battery(const uint8_t *r, pad_state *st)
+{
+    st->battery_pct = (uint8_t)((r[2] >> 5) * 25);  /* 0 empty .. 4 full */
+    st->charging = (uint8_t)((r[2] >> 4) & 1);
+    st->has_battery = 1;
+}
+
+/* Returns 0 if this pad is not one of them. */
+static int online_parse(switch_ctx *c, const uint8_t *r, pad_state *st)
+{
+    uint32_t b;
+
+    if (c->pid == 0x2019) {
+        switch_sticks(c, r + 6, r + 6, st);
+        b = n64_buttons(r, st);
+    } else if (c->pid == 0x2017 || c->pid == 0x201A || c->pid == 0x201E) {
+        b = c->pid == 0x2017 ? snes_buttons(r) : megadrive_buttons(r);
+        st->lx = st->ly = st->rx = st->ry = 128;
+    } else {
+        return 0;
+    }
+    st->l2 = b & PAD_L2 ? 255 : 0;
+    st->r2 = b & PAD_R2 ? 255 : 0;
+    st->buttons = b;
+    switch_battery(r, st);
+    return 1;
+}
+
 static int switch_parse(void *ctx, const uint8_t *r, int n, pad_state *st)
 {
     uint32_t b = 0;
@@ -473,6 +602,7 @@ static int switch_parse(void *ctx, const uint8_t *r, int n, pad_state *st)
         return PARSE_OK;
     }
     if (r[0] != 0x30 || n < 12) return PARSE_NONE;
+    if (online_parse(ctx, r, st)) return PARSE_FULL;
 
     if (r[3] & 0x01) b |= PAD_SQUARE;               /* Y */
     if (r[3] & 0x02) b |= PAD_TRIANGLE;             /* X */
@@ -566,6 +696,7 @@ static const uint16_t joycon_ids[][2] = {
 typedef struct {
     switch_ctx sw;                  /* first: switch_init uses it */
     int right;
+    int type;                       /* AnyController: what it says it is, 0 until it does */
 } joycon_ctx;
 
 static void joycon_setup(void *ctx, uint16_t vid, uint16_t pid)
@@ -573,7 +704,40 @@ static void joycon_setup(void *ctx, uint16_t vid, uint16_t pid)
     joycon_ctx *c = ctx;
 
     (void)vid;
+    c->sw.pid = pid;
     c->right = pid == 0x2007;
+}
+
+#define JC_TYPE_NES_L 0x09
+#define JC_TYPE_NES_R 0x0A
+
+/* AnyController: its buttons as half of a pair, held upright. */
+static void joycon_half(const joycon_ctx *c, const uint8_t *r, pad_state *st)
+{
+    uint32_t b = 0;
+    uint8_t own = c->right ? r[3] : r[5];
+
+    if (!c->right) {
+        b = switch_dpad(r[5]);
+        if (own & 0x40) b |= PAD_L1;
+        if (own & 0x80) b |= PAD_L2;        /* ZL */
+        if (r[4] & 0x01) b |= PAD_CREATE;   /* - */
+        if (r[4] & 0x08) b |= PAD_L3;
+        if (r[4] & 0x20) b |= PAD_TOUCHPAD; /* Capture */
+    } else {
+        if (own & 0x01) b |= PAD_SQUARE;    /* Y */
+        if (own & 0x02) b |= PAD_TRIANGLE;  /* X */
+        if (own & 0x04) b |= PAD_CROSS;     /* B */
+        if (own & 0x08) b |= PAD_CIRCLE;    /* A */
+        if (own & 0x40) b |= PAD_R1;
+        if (own & 0x80) b |= PAD_R2;        /* ZR */
+        if (r[4] & 0x02) b |= PAD_OPTIONS;  /* + */
+        if (r[4] & 0x04) b |= PAD_R3;
+        if (r[4] & 0x10) b |= PAD_PS;       /* Home */
+    }
+    st->joycon = c->right ? JOYCON_RIGHT : JOYCON_LEFT;
+    st->half_buttons = b;
+    st->half_rail = (own & 0x30) == 0x30;
 }
 
 static int joycon_parse(void *ctx, const uint8_t *r, int n, pad_state *st)
@@ -583,11 +747,25 @@ static int joycon_parse(void *ctx, const uint8_t *r, int n, pad_state *st)
     uint32_t b = 0;
     uint8_t x, y_up;
 
+    /* AnyController: the NES Online pads share the Joy-Cons' ids. The answer to
+     * the device information question (see joycon_init) tells them apart. */
+    if (r[0] == 0x21 && n >= 18 && r[14] == 0x02) c->type = r[17];
     if (r[0] != 0x30 || n < 12) return PARSE_NONE;
+    if (c->type == JC_TYPE_NES_L || c->type == JC_TYPE_NES_R) {
+        st->buttons = nes_buttons(r);
+        st->lx = st->ly = st->rx = st->ry = 128;
+        st->l2 = st->r2 = 0;
+        st->joycon = 0;
+        switch_battery(r, st);
+        return PARSE_FULL;
+    }
+    joycon_half(c, r, st);
     memset(&t, 0, sizeof t);
     if (!c->right) {
         switch_sticks(&c->sw, r + 6, r + 6, &t);
         x = t.lx; y_up = t.ly;
+        st->half_x = t.lx;
+        st->half_y = t.ly;
         st->lx = y_up;                      /* stick down (on the pad) is right, held sideways */
         st->ly = (uint8_t)(255 - x);        /* stick right is up */
         if (r[5] & 0x08) b |= PAD_CROSS;    /* left arrow: bottom */
@@ -600,10 +778,13 @@ static int joycon_parse(void *ctx, const uint8_t *r, int n, pad_state *st)
         if (r[5] & 0x80) b |= PAD_R2;       /* ZL */
         if (r[4] & 0x01) b |= PAD_CREATE;   /* - */
         if (r[4] & 0x20) b |= PAD_OPTIONS;  /* Capture: the only other one */
+        b = select_start_is_ps(b);          /* AnyController: it has no Home button */
         if (r[4] & 0x08) b |= PAD_L3;       /* stick press */
     } else {
         switch_sticks(&c->sw, r + 9, r + 9, &t);
         x = t.rx; y_up = t.ry;
+        st->half_x = t.rx;
+        st->half_y = t.ry;
         st->lx = (uint8_t)(255 - y_up);     /* stick up (on the pad) is right, held sideways */
         st->ly = x;                         /* stick left is up */
         if (r[3] & 0x08) b |= PAD_CROSS;    /* A: bottom */
@@ -633,7 +814,11 @@ static int joycon_parse(void *ctx, const uint8_t *r, int n, pad_state *st)
 
 static int joycon_init(void *ctx, int step, const pad_output *o, uint8_t *b, int max)
 {
-    return switch_init(&((joycon_ctx *)ctx)->sw, step, o, b, max);
+    static const uint8_t none[1] = { 0 };
+    switch_ctx *c = &((joycon_ctx *)ctx)->sw;
+
+    /* AnyController: device information first, see joycon_parse(). */
+    return step == 0 ? switch_subcmd(c, 0x02, none, 0, b, max) : switch_init(c, step - 1, o, b, max);
 }
 
 /* ---- Nintendo Wii U Pro Controller and Wii Remote ---------------------------
@@ -800,7 +985,7 @@ static const pad_profile k_profiles[] = {
     { "DualShock 4", IDS(ds4_ids),    ds4_parse,    ds4_output,  ds4_init,    1, 0, NULL, 0x05 },
     { "DualSense",   IDS(ds5_ids),    ds5_parse,    ds5_output,  ds5_init,    1, 0, NULL, 0 },
     { "Xbox",        IDS(xbox_ids),   xbox_parse,   xbox_output, NULL,        0, 0, xbox_setup, 0 },
-    { "Switch Pro",  IDS(switch_ids), switch_parse, NULL,        switch_init, 1, 0, NULL, 0 },
+    { "Switch Pro",  IDS(switch_ids), switch_parse, NULL,        switch_init, 1, 0, switch_setup, 0 },
     { "Joy-Con",     IDS(joycon_ids), joycon_parse, NULL,        joycon_init, 1, 0, joycon_setup, 0 },
     { "Wii",         IDS(wii_ids),    wii_parse,    NULL,        wii_init,    1, 0, NULL, 0 },
 };

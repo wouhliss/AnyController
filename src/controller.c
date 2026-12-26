@@ -4,6 +4,7 @@
 
 #include "../include/controller.h"
 #include "../include/controllers/switch_pro.h"
+#include "../include/controllers/switch_online.h"
 #include "../include/controllers/xbox360.h"
 #include "../include/controllers/xbox_one.h"
 #include "../include/controllers/usb_hid.h"
@@ -46,6 +47,8 @@ void controller_drivers_init(void)
 {
     driver_count = 0;
     controller_driver_register(switch_pro_get_driver());
+    for (int i = 0; switch_online_get_driver(i); i++)
+        controller_driver_register(switch_online_get_driver(i));
     controller_driver_register(xbox360_get_driver());
     /* No VID/PID of their own: matched by interface, see transport/usb.c */
     controller_driver_register(xbox_one_get_driver());

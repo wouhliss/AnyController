@@ -13,6 +13,7 @@
 #include "../bluetooth/util.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -34,10 +35,18 @@
 #define SEARCH_KEEN_BURST    5200
 #define SEARCH_BURST         2600
 #define SEARCH_EVERY_MS      13000
-/* With pads connected, only once they have all been put down, and not for
- * ever: a game in progress is never disturbed. */
+/* With pads connected, it goes on for a minute after the last one, for the
+ * others of a group. After that only once they have all been put down, and not
+ * for ever: a game in progress is never disturbed. */
+#define GROUP_MS             60000
+#define GROUP_EVERY_MS       8000
 #define UNTOUCHED_MS         10000
 #define UNTOUCHED_MAX_MS     300000
+
+/* Joy-Cons: SL and SR held this long split a pair, L + ZL and R + ZR held on
+ * the two halves join it again. */
+#define SPLIT_MS       1000
+#define JOIN_MS        2000
 
 /* A virtual DualSense that refuses input for this long is gone: disconnected
  * from the PS5's own menu. */
@@ -59,11 +68,25 @@ static long      next_try_ms;
 static long      next_search_ms;
 static long      keen_until_ms;
 
-static struct {
-    Vpad *vpad;
-    long  refused_since;    /* 0: input is accepted */
-    long  touched_ms;       /* last time a control was away from rest */
-} pads[HOST_MAX_PADS];
+typedef struct {
+    bool      used;             /* a controller is connected in this slot */
+    char      name[32];
+    Vpad     *vpad;             /* NULL for the half of a pair that has none */
+    long      refused_since;    /* 0: input is accepted */
+    long      connected_ms;
+    long      touched_ms;       /* last time a control was away from rest */
+    pad_state state;
+
+    /* Joy-Cons. A left and a right one are played as one controller, on the
+     * virtual pad of the half that connected first. */
+    int       side;             /* JOYCON_LEFT, JOYCON_RIGHT, 0: not one */
+    int       partner;          /* slot of the other half, -1: used alone */
+    bool      alone;            /* split on purpose: not joined by itself */
+    bool      typed;            /* its first report has been looked at */
+    long      gesture_since;
+} Pad;
+
+static Pad pads[HOST_MAX_PADS];
 
 /* ---- pads ---------------------------------------------------------------- */
 
@@ -79,49 +102,210 @@ static bool in_use(const pad_state *st)
            off_center(st->rx) || off_center(st->ry);
 }
 
-static void on_connect(void *ud, int slot, const pad_info *info)
+static void give_vpad(int slot)
 {
-    (void)ud;
-    pads[slot].refused_since = 0;
-    pads[slot].touched_ms = now_ms();
-    pads[slot].vpad = vpad_create(VPAD_DEFAULT_USER);
-    if (!pads[slot].vpad) {
+    Pad *p = &pads[slot];
+
+    p->refused_since = 0;
+    p->vpad = vpad_create(VPAD_DEFAULT_USER);
+    if (!p->vpad) {
         log_line("slot %d: no virtual DualSense available", slot);
-        hooks.notify("%s connected, but no DualSense slot is free", info->profile);
+        hooks.notify("%s connected, but no DualSense slot is free", p->name);
         return;
     }
-    log_line("slot %d: %s (%04x:%04x) -> vpad handle=%d", slot, info->profile,
-             info->vid, info->pid, (int)pads[slot].vpad->handle);
-    hooks.notify("%s connected as DualSense (Bluetooth)", info->profile);
+    log_line("slot %d: %s -> vpad handle=%d", slot, p->name, (int)p->vpad->handle);
+    hooks.notify("%s connected as DualSense (Bluetooth)", p->name);
+}
+
+static void take_vpad(int slot)
+{
+    vpad_destroy(pads[slot].vpad);
+    pads[slot].vpad = NULL;
+}
+
+static void join(int a, int b)
+{
+    int owner = pads[a].vpad ? a : b, other = owner == a ? b : a;
+
+    take_vpad(other);
+    pads[a].partner = b;
+    pads[b].partner = a;
+    pads[a].alone = pads[b].alone = false;
+    pads[a].gesture_since = pads[b].gesture_since = 0;
+    log_line("slots %d and %d: Joy-Cons joined", a, b);
+    if (!pads[owner].vpad)
+        give_vpad(owner);
+    hooks.notify("Joy-Con pair ready as one controller");
+}
+
+/* Ends a pair. The virtual pad stays with the half that is kept. */
+static void part(int slot, int keep)
+{
+    int other = pads[slot].partner, gone = keep == slot ? other : slot;
+
+    if (!pads[keep].vpad) {
+        pads[keep].vpad = pads[gone].vpad;
+        pads[keep].refused_since = pads[gone].refused_since;
+        pads[gone].vpad = NULL;
+    }
+    pads[slot].partner = pads[other].partner = -1;
+}
+
+/* Its first report says whether it is a Joy-Con, and which. */
+static void place(int slot)
+{
+    Pad *p = &pads[slot];
+
+    p->typed = true;
+    p->side = p->state.joycon;
+    if (p->side) {
+        snprintf(p->name, sizeof(p->name), "Joy-Con (%c)", p->side == JOYCON_LEFT ? 'L' : 'R');
+        for (int i = 0; i < HOST_MAX_PADS; i++) {
+            const Pad *q = &pads[i];
+            if (i != slot && q->used && q->side && q->side != p->side && q->partner < 0 && !q->alone) {
+                join(i, slot);
+                return;
+            }
+        }
+    } else if (strcmp(p->name, "Joy-Con") == 0) {
+        snprintf(p->name, sizeof(p->name), "NES Controller");   /* same ids */
+    }
+    give_vpad(slot);
+}
+
+/* Held long enough? Fires once per hold. */
+static bool gesture(Pad *p, bool held, long hold_ms, long now)
+{
+    if (!held) {
+        p->gesture_since = 0;
+        return false;
+    }
+    if (!p->gesture_since)
+        p->gesture_since = now;
+    if (p->gesture_since < 0 || now - p->gesture_since < hold_ms)
+        return false;
+    p->gesture_since = -1;
+    return true;
+}
+
+static bool both_shoulders(const Pad *p)
+{
+    uint32_t want = p->side == JOYCON_LEFT ? PAD_L1 | PAD_L2 : PAD_R1 | PAD_R2;
+    return (p->state.half_buttons & want) == want;
+}
+
+static void joycon_gestures(int slot, long now)
+{
+    Pad *p = &pads[slot];
+
+    if (p->partner >= 0) {
+        if (gesture(p, p->state.half_rail, SPLIT_MS, now)) {
+            int other = p->partner;
+            int keep = p->vpad ? slot : other;
+            part(slot, keep);
+            p->alone = pads[other].alone = true;
+            log_line("slots %d and %d: Joy-Cons split", slot, other);
+            give_vpad(keep == slot ? other : slot);
+        }
+        return;
+    }
+    for (int i = 0; i < HOST_MAX_PADS; i++) {
+        Pad *q = &pads[i];
+        if (i == slot || !q->used || !q->side || q->side == p->side || q->partner >= 0)
+            continue;
+        if (!both_shoulders(q))
+            continue;
+        if (gesture(p, both_shoulders(p), JOIN_MS, now))
+            join(slot, i);
+        return;
+    }
+    p->gesture_since = 0;
+}
+
+/* The two halves, held upright, as one controller. */
+static void merge(const Pad *a, const Pad *b, pad_state *out)
+{
+    const pad_state *l = &(a->side == JOYCON_LEFT ? a : b)->state;
+    const pad_state *r = &(a->side == JOYCON_LEFT ? b : a)->state;
+
+    pad_state_reset(out);
+    out->buttons = l->half_buttons | r->half_buttons;
+    out->lx = l->half_x;
+    out->ly = l->half_y;
+    out->rx = r->half_x;
+    out->ry = r->half_y;
+    out->l2 = out->buttons & PAD_L2 ? 255 : 0;
+    out->r2 = out->buttons & PAD_R2 ? 255 : 0;
+    out->battery_pct = l->battery_pct < r->battery_pct ? l->battery_pct : r->battery_pct;
+}
+
+static void on_connect(void *ud, int slot, const pad_info *info)
+{
+    Pad *p = &pads[slot];
+
+    (void)ud;
+    memset(p, 0, sizeof(*p));
+    p->used = true;
+    p->partner = -1;
+    p->connected_ms = p->touched_ms = now_ms();
+    snprintf(p->name, sizeof(p->name), "%s", info->profile);
+    log_line("slot %d: %s (%04x:%04x)", slot, info->profile, info->vid, info->pid);
 }
 
 static void on_state(void *ud, int slot, const pad_state *st)
 {
+    Pad *p = &pads[slot], *owner = p;
     NormalizedInput input;
+    long now = now_ms();
 
     (void)ud;
-    if (in_use(st))
-        pads[slot].touched_ms = now_ms();
-    if (!pads[slot].vpad)
+    if (!p->used)
         return;
-    pad_to_normalized(st, &input);
-    if (vpad_submit_input(pads[slot].vpad, &input) == 0) {
-        pads[slot].refused_since = 0;
-    } else if (!pads[slot].refused_since) {
-        pads[slot].refused_since = now_ms();
+    p->state = *st;
+    if (in_use(st))
+        p->touched_ms = now;
+    if (!p->typed)
+        place(slot);
+    if (p->side)
+        joycon_gestures(slot, now);
+
+    if (p->partner >= 0) {
+        pad_state both;
+        merge(p, &pads[p->partner], &both);
+        pad_to_normalized(&both, &input);
+        if (!p->vpad)
+            owner = &pads[p->partner];
+    } else {
+        pad_to_normalized(st, &input);
+    }
+    if (!owner->vpad)
+        return;
+    if (vpad_submit_input(owner->vpad, &input) == 0) {
+        owner->refused_since = 0;
+    } else if (!owner->refused_since) {
+        owner->refused_since = now;
         log_line("slot %d: the virtual DualSense refused input (errno %d)", slot, errno);
     }
 }
 
 static void on_disconnect(void *ud, int slot)
 {
+    Pad *p = &pads[slot];
+    bool had_vpad;
+
     (void)ud;
     keen_until_ms = now_ms() + SEARCH_KEEN_MS;
-    if (!pads[slot].vpad)
+    if (!p->used)
         return;
-    vpad_destroy(pads[slot].vpad);
-    pads[slot].vpad = NULL;
-    hooks.notify("Bluetooth controller disconnected");
+    if (p->partner >= 0) {          /* the other half plays on by itself */
+        part(slot, p->partner);
+        hooks.notify("%s disconnected", p->name);
+    }
+    had_vpad = p->vpad != NULL;
+    take_vpad(slot);
+    if (had_vpad)
+        hooks.notify("%s disconnected", p->name);
+    p->used = false;
 }
 
 static void on_idle(void *ud)
@@ -142,11 +326,19 @@ static void on_system_pad_freed(void *ud)
 static void follow_removed_pads(long now)
 {
     for (int i = 0; i < HOST_MAX_PADS; i++) {
-        if (!pads[i].vpad || !pads[i].refused_since || now - pads[i].refused_since < VPAD_GONE_MS)
+        Pad *p = &pads[i];
+        int other = p->used ? p->partner : -1;
+
+        if (!p->vpad || !p->refused_since || now - p->refused_since < VPAD_GONE_MS)
             continue;
         log_line("slot %d: disconnected by the console, switching the controller off", i);
-        vpad_destroy(pads[i].vpad);
-        pads[i].vpad = NULL;
+        if (other >= 0) {           /* both halves of a pair */
+            part(i, i);
+            pads[other].used = false;
+            host_power_off(host, other);
+        }
+        take_vpad(i);
+        p->used = false;
         host_power_off(host, i);
     }
 }
@@ -154,8 +346,8 @@ static void follow_removed_pads(long now)
 static void remove_pads(void)
 {
     for (int i = 0; i < HOST_MAX_PADS; i++) {
-        vpad_destroy(pads[i].vpad);
-        pads[i].vpad = NULL;
+        take_vpad(i);
+        pads[i].used = false;
     }
 }
 
@@ -163,24 +355,33 @@ static void remove_pads(void)
 
 static void search(long now)
 {
-    bool connected = false;
-    long touched = 0;
+    bool connected = false, half = false;
+    long touched = 0, latest = 0;
 
-    if (now < next_search_ms || !vpad_available())
+    if (now < next_search_ms)
         return;
 
     for (int i = 0; i < HOST_MAX_PADS; i++) {
-        if (!host_connected(host, i))
+        const Pad *p = &pads[i];
+        if (!p->used)
             continue;
         connected = true;
-        if (pads[i].touched_ms > touched)
-            touched = pads[i].touched_ms;
+        if (p->touched_ms > touched)
+            touched = p->touched_ms;
+        if (p->connected_ms > latest)
+            latest = p->connected_ms;
+        if (p->side && p->partner < 0 && !p->alone)
+            half = true;            /* its other half needs no virtual pad */
     }
-    if (connected && (now - touched < UNTOUCHED_MS || now - touched > UNTOUCHED_MAX_MS))
+    if (!vpad_available() && !half)
+        return;
+
+    bool group = connected && now - latest < GROUP_MS;
+    if (connected && !group && (now - touched < UNTOUCHED_MS || now - touched > UNTOUCHED_MAX_MS))
         return;
 
     if (host_search(host, !connected && now < keen_until_ms ? SEARCH_KEEN_BURST : SEARCH_BURST))
-        next_search_ms = now + SEARCH_EVERY_MS;
+        next_search_ms = now + (group ? GROUP_EVERY_MS : SEARCH_EVERY_MS);
     else
         next_search_ms = now + 500;     /* busy with a pad, or standing aside */
 }

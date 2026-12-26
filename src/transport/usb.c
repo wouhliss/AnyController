@@ -52,6 +52,7 @@ static void reject(const char *name)
 /* ---- recognising controllers by their interface --------------------------- */
 
 #define VID_SONY        0x054C
+#define VID_NINTENDO    0x057E          /* theirs need a handshake: known ids only */
 #define DESC_INTERFACE  0x04
 #define DESC_ENDPOINT   0x05
 #define DESC_HID        0x21
@@ -183,7 +184,7 @@ static const ControllerDriver *match_driver(int cfd, uint16_t vid, uint16_t pid,
     for (int after = -1; match_interface(cfg, len, after, m); after = m->iface_index) {
         if (m->type != CTRL_TYPE_GENERIC_HID)
             return controller_driver_find_by_type(m->type);
-        if (vid == VID_SONY && !ds4)
+        if ((vid == VID_SONY && !ds4) || vid == VID_NINTENDO)
             continue;
         *desc_len = read_report_desc(cfd, m, desc);
         if (ds4 || is_foreign_gamepad(desc, *desc_len))

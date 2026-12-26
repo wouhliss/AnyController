@@ -27,6 +27,8 @@ enum {
     PAD_TOUCHPAD = 0x00100000u,
 };
 
+enum { JOYCON_LEFT = 1, JOYCON_RIGHT = 2 };
+
 typedef struct {
     uint32_t buttons;
     uint8_t  lx, ly, rx, ry;        /* 0..255, 128 centred, y grows downwards */
@@ -40,6 +42,13 @@ typedef struct {
 
     uint8_t  has_battery;
     uint8_t  battery_pct, charging;
+
+    /* AnyController: a Joy-Con also says what it is as half of a pair, held
+     * upright. The fields above are always the pad used alone, sideways. */
+    uint8_t  joycon;                /* 0: not one, else JOYCON_LEFT or _RIGHT */
+    uint32_t half_buttons;
+    uint8_t  half_x, half_y;        /* its stick */
+    uint8_t  half_rail;             /* SL and SR both held */
 } pad_state;
 
 /* What the console asks of the controller. */

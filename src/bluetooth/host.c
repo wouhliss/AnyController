@@ -12,6 +12,8 @@ static const pad_output k_player_colours[HOST_MAX_PADS] = {
     { 0, 0, 0x40, 0x00, 0x00, 2 },      /* red */
     { 0, 0, 0x00, 0x40, 0x00, 3 },      /* green */
     { 0, 0, 0x20, 0x00, 0x20, 4 },      /* pink */
+    { 0, 0, 0x20, 0x20, 0x00, 1 },
+    { 0, 0, 0x00, 0x20, 0x20, 2 },
 };
 
 
@@ -1309,6 +1311,8 @@ static int ids_from_name(const char *name, uint16_t *vid, uint16_t *pid)
     static const struct { const char *name; uint16_t vid, pid; } k[] = {
         { "Wireless Controller",      0x054C, 0x05C4 },     /* DualShock 4 and its clones */
         { "Pro Controller",           0x057E, 0x2009 },     /* Switch Pro and pads emulating it */
+        { "Joy-Con (L)",              0x057E, 0x2006 },
+        { "Joy-Con (R)",              0x057E, 0x2007 },
         { "Xbox Wireless Controller", 0x045E, 0x02E0 },     /* Xbox One S, and clones in Xbox mode */
     };
     size_t i;

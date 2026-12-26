@@ -4,6 +4,8 @@ These files are not original to AnyController. They are copied under
 GPL-3.0-or-later. Changes made in December 2026 are marked `AnyController`:
 
 - controllers are switched off, not just let go, when they are disconnected;
+- a left and a right Joy-Con can be read as halves of one controller, and the
+  Nintendo Switch Online pads each have their own button layout;
 - searches repeat in short bursts instead of one pairing window;
 - event and ACL reads are kept only while they are needed, and events are read
   whole, so that the system gets the events of its own controllers;

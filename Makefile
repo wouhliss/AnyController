@@ -22,6 +22,7 @@ SRCS = \
     src/vpad.c \
     src/pad_convert.c \
     src/controllers/switch_pro.c \
+    src/controllers/switch_online.c \
     src/controllers/xbox360.c \
     src/controllers/xbox_one.c \
     src/controllers/usb_hid.c \
