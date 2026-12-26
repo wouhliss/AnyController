@@ -6,10 +6,6 @@ on:
   pull_request:
   workflow_dispatch:
 
-env:
-  # Pinned to the SDK version the payload is tested with.
-  SDK_VERSION: v0.50
-
 jobs:
   build:
     name: Build payload
@@ -24,8 +20,18 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             clang lld llvm make unzip curl
 
-      - name: Install PS5 payload SDK
+      # Always the newest release: new firmware is supported through the SDK.
+      - name: Install latest PS5 payload SDK
         run: |
+          latest=$(curl -fsSLI -o /dev/null -w '%{url_effective}' \
+            https://github.com/ps5-payload-dev/sdk/releases/latest)
+          SDK_VERSION=${latest##*/}
+          case "$SDK_VERSION" in
+            v[0-9]*) ;;
+            *) echo "::error::Could not find the latest SDK release ($latest)"; exit 1 ;;
+          esac
+          echo "SDK_VERSION=$SDK_VERSION" >> "$GITHUB_ENV"
+          echo "::notice::PS5 payload SDK $SDK_VERSION"
           curl -fsSL -o sdk.zip \
             "https://github.com/ps5-payload-dev/sdk/releases/download/${SDK_VERSION}/ps5-payload-sdk.zip"
           sudo unzip -q -o -d /opt sdk.zip
