@@ -34,6 +34,7 @@
 #define OP_WRITE_SSP_MODE       0x0C56
 #define OP_READ_BUFFER_SIZE     0x1005
 #define OP_READ_BD_ADDR         0x1009
+#define OP_READ_RSSI            0x1405
 #define OP_READ_SCAN_ENABLE     0x0C19
 #define OP_READ_SSP_MODE        0x0C55
 
@@ -105,6 +106,15 @@
 #define T_EIR_WAIT     20000    /* a pad found with an empty answer: wait this long for a complete one before calling it */
 #define T_POWER_OFF      400    /* AnyController: a pad told to switch off gets this long to end the link itself */
 #define T_OFF_LOST      2000    /* ... and its Disconnection Complete this long to arrive */
+#define T_FULL_READS     500    /* AnyController: all event reads are kept this long after a command */
+#define HOST_ACL_READS     20
+#define T_SILENT_STREAM  800    /* AnyController: a pad that streams all the time went silent: is its link up? */
+#define T_SILENT        3000    /* ... and one that only reports changes */
+#define T_AWAY_CLASSIC 600000   /* a paired pad switched off is waited for this long (it can still be paired anew) */
+#define T_AWAY_LE       60000   /* ... an LE one: waiting means scanning, which costs the other pads air time */
+#define T_OWN_LATE      10000   /* the end of a link of ours, already given up on, may still come */
+#define T_RESCUE        10000   /* a call taken for the system must connect within this */
+#define RESCUE_TRIES        3
 #define T_PROBE_WAIT    2000    /* between probes */
 #define PROBE_TRIES        3
 
@@ -232,6 +242,7 @@ typedef struct {
 
     chan sdp, ctrl, intr;
     int ready, disconnecting;
+    long t_rx, t_asked;             /* AnyController: last input, last "still there?" */
     long off_at;                    /* AnyController: told to switch off then, 0 if not */
 
     unsigned char rx[1024];
@@ -333,6 +344,22 @@ struct host {
     int ps_restore_tries;
     long last_rx, probe_at; /* liveness: anything heard, last probe */
     int probes;
+
+    /* AnyController: living beside the system's own controllers. */
+    int auto_search;            /* searches come in short bursts from host_search() */
+    long away_since;            /* when a paired pad's link last ended; 0: none is away */
+    unsigned own_gone[4];       /* handles of our links that ended, + 1 */
+    long own_gone_at[4];
+    int own_gone_next;
+    unsigned ghost[4];          /* handles of the system's links whose end we read, + 1: it still
+                                 * believes they are up, and will not take that controller back */
+    int rescue;                 /* a call of such a controller was taken, to end it again */
+    unsigned char rescue_addr[6];
+    long rescue_at;
+    int rescue_tries;
+    unsigned char left_addr[6]; /* the last call left to the system, */
+    long left_at;               /* ... and when; 0: none */
+    link_t *asked;              /* the link a "still there?" question is about */
 };
 
 

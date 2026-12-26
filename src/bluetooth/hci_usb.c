@@ -72,6 +72,7 @@ typedef struct {
     int n_functions;                /* how many the chip has, for the log */
     evstream es;
     long yield_until;               /* event reads left to the system until then */
+    int acl_want;                   /* AnyController: ACL reads to keep pending */
     int ev_want;                    /* event reads to keep pending (dialog mode: fewer when idle) */
     int ev_len;                     /* length asked of each event read (dialog mode) */
 
@@ -276,7 +277,7 @@ static void keep_reads_pending(usb_ctx *c)
     if (now_ms() >= c->yield_until) topup_reads(c);
     for (i = 0; i < c->n_event && i < c->ev_want && now_ms() >= c->yield_until; i++)
         if (!c->busy[i]) xfer_start(c, i, c->ev_len);
-    for (i = 0; i < c->n_acl; i++)
+    for (i = 0; i < c->n_acl && i < c->acl_want; i++)
         if (!c->busy[N_EVENT_RD + i]) xfer_start(c, N_EVENT_RD + i, ACL_BUF);
 }
 
@@ -397,6 +398,28 @@ static void op_event_reads(void *ctx, int n)
         ioctl(c->fd, USB_FS_STOP, &st);
     }
     reap(c);
+    keep_reads_pending(c);              /* AnyController: queued before the command they are for */
+}
+
+/* AnyController: see hci_ops. */
+static void op_acl_reads(void *ctx, int n)
+{
+    usb_ctx *c = ctx;
+    struct usb_fs_stop st;
+    int i;
+
+    if (n < 0) n = 0;
+    if (n > N_ACL_RD) n = N_ACL_RD;
+    if (n == c->acl_want) return;
+    c->acl_want = n;
+    for (i = n; i < c->n_acl; i++) {
+        if (!c->busy[N_EVENT_RD + i]) continue;
+        memset(&st, 0, sizeof st);
+        st.ep_index = (uint8_t)(N_EVENT_RD + i);
+        ioctl(c->fd, USB_FS_STOP, &st);
+    }
+    reap(c);
+    keep_reads_pending(c);
 }
 
 /* Leaves the events to the system's driver for a while: our pending event
@@ -583,7 +606,7 @@ static int op_chip_vendor(void *ctx);
 
 static const hci_ops k_usb_ops = {
     op_cmd, op_acl_send, op_pump, op_next_event, op_next_acl, op_close, op_diag, op_yield, op_missing_reads,
-    op_event_reads, op_event_len, op_chip_vendor,
+    op_event_reads, op_acl_reads, op_event_len, op_chip_vendor,
 };
 
 /* Opens one device node and reads its device descriptor. */
@@ -688,6 +711,7 @@ int hci_usb_open(hci_t *out)
      * from the start; 0x01 only if there is no other. */
     if (c->out2_open) c->out_idx = X_ACL_OUT2;
     c->ev_want = N_EVENT_RD;
+    c->acl_want = N_ACL_RD;
     c->ev_len = c->ev_read_len;
     for (c->n_event = 0; c->n_event < N_EVENT_RD; c->n_event++)
         if (!xfer_open(c, c->n_event, c->ep_events, ACL_BUF)) break;

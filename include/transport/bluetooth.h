@@ -3,11 +3,9 @@
  *
  * The chip (/dev/ugen0.2) stays with Sony's driver: the HCI endpoints are read
  * alongside it, nothing is detached. The Bluetooth host itself lives in
- * src/bluetooth/ (see the NOTICE there); this layer owns its lifetime and
- * turns its pads into virtual DualSenses through vpad.c.
- *
- * The chip is only opened while it is needed: for a pairing window, and for as
- * long as a pad has been paired in this run.
+ * src/bluetooth/ (see the NOTICE there); this layer owns its lifetime, looks
+ * for controllers in pairing mode, and turns them into virtual DualSenses
+ * through vpad.c.
  */
 
 #ifndef TRANSPORT_BLUETOOTH_H
@@ -23,17 +21,19 @@ typedef struct {
     void (*idle)(void);
 } BtHooks;
 
-/* Prepare state and open a pairing window. Never blocks on the chip. */
+/* Prepare state. The chip is opened by the first bt_poll. */
 void bt_init(const BtHooks *hooks);
-
-/* Open a pairing window (opens the chip first if it is closed). */
-void bt_pair(void);
 
 /* Run Bluetooth for about wait_ms. Returns false if it is closed, in which
  * case it returned at once and the caller should sleep instead. */
 bool bt_poll(int wait_ms);
 
-/* Disconnect the pads, put the chip's settings back and let go of it. */
+/* The console is going to rest mode: switch the pads off and let go of the
+ * chip. bt_wake opens it again; pads paired before reconnect. */
+void bt_sleep(void);
+void bt_wake(void);
+
+/* Switch the pads off, put the chip's settings back and let go of it. */
 void bt_shutdown(void);
 
 #endif /* TRANSPORT_BLUETOOTH_H */

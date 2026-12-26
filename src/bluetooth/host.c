@@ -30,7 +30,9 @@ const char *addr_str(const unsigned char *a)
 /* mask_conn is off by default: leaving Connection Request out is not proven
  * to hand the call to the system, and could keep a DualSense from reconnecting
  * (external audit, 9 Oct). It stays as a dialog-mode experiment. */
-tune_t g_tune = { 1, PS_PAIR_INTERVAL, PS_PAIR_WINDOW, 0, 8, 0, HOST_EV_READS, 16 };
+tune_t g_tune = { 1, PS_PAIR_INTERVAL, PS_PAIR_WINDOW, 0, 8, 0, 0, HCI_PKT_MAX };
+
+static int reads_full(host_t *h);
 
 static void log_hex(const char *what, unsigned op, const unsigned char *p, int len)
 {
@@ -49,14 +51,15 @@ static void reads_for(host_t *h, int n)
 {
     if (n == h->reads_now || !h->hci.ops->event_reads) return;
     h->hci.ops->event_reads(h->hci.ctx, n);
-    log_line("usb: %d event reads kept (%s)", n, n >= HOST_EV_READS ? "all" : "idle: the rest left to the system");
+    if (g_tune.trace)
+        log_line("usb: %d event reads kept (%s)", n, n >= HOST_EV_READS ? "all" : "idle: the rest left to the system");
     h->reads_now = n;
 }
 
 int send_cmd(host_t *h, unsigned op, const void *p, int len)
 {
     if (h->reads_now < HOST_EV_READS) {
-        h->full_reads_until = now_ms() + 2000;
+        h->full_reads_until = now_ms() + T_FULL_READS;
         reads_for(h, HOST_EV_READS);
     }
     if (g_tune.trace) {
@@ -121,6 +124,12 @@ link_t *link_new(host_t *h, const unsigned char *addr)
 
 void link_free(host_t *h, link_t *l)
 {
+    if (l->connected) {
+        h->own_gone_at[h->own_gone_next & 3] = now_ms();
+        h->own_gone[h->own_gone_next++ & 3] = l->handle + 1;
+        if (db_find(h, l->addr) || l->le) h->away_since = now_ms();
+    }
+    if (h->asked == l) h->asked = NULL;
     if (l->announced && h->ev.on_disconnect) h->ev.on_disconnect(h->ev.ud, slot_of(h, l));
     memset(l, 0, sizeof *l);
 }
@@ -934,6 +943,7 @@ void link_input(host_t *h, link_t *l, const unsigned char *rep, int len)
 {
     int r;
 
+    l->t_rx = now_ms();
     if (!l->prof || len < 1) return;
     note_report(l, rep[0]);
     r = l->prof->parse(l->pctx.bytes, rep, len, &l->st);
@@ -1325,6 +1335,7 @@ static void on_found(host_t *h, const unsigned char *rec, const unsigned char *e
     if (now_ms() >= h->pair_until) return;
     if (h->discovery_blocked || is_banned(h, rec)) return;          /* banned: not even looked at */
     if (!profile_class_is_gamepad(cod)) {
+        if (h->auto_search) return;     /* the same TV, every few seconds */
         log_line("inquiry: %s class %06x is not a gamepad, ignored", addr_str(rec), (unsigned)cod);
         return;
     }
@@ -1433,6 +1444,117 @@ static int inquiry_valid(const unsigned char *ev, int len)
     return 1;
 }
 
+/* ---- the system's own controllers (AnyController) -----------------------------
+ *
+ * The DualSense lives on this same chip, and each event goes to one reader
+ * only. If its Disconnection Complete is read here, the system goes on
+ * believing it is connected: every later call of that DualSense is ignored and
+ * it blinks blue until the console restarts.
+ *
+ * Mostly this is avoided: event reads are kept only while something of ours
+ * needs them (see reads_wanted()). When it happens all the same, nothing can
+ * hand the event back, but the chip can be made to send it again: the next
+ * call of that controller is accepted here and ended again with all our reads
+ * stopped, so that the system reads its Disconnection Complete. This relies on
+ * the chip giving the new link the handle just freed, as chips that hand out
+ * the lowest free one do; the log says whether it did. Not confirmed on a
+ * console yet. */
+
+static int ghosts(const host_t *h)
+{
+    return h->ghost[0] || h->ghost[1] || h->ghost[2] || h->ghost[3];
+}
+
+static void ghost_note(host_t *h, unsigned handle)
+{
+    int i;
+
+    for (i = 0; i < 4; i++)
+        if (h->own_gone[i] == handle + 1) {     /* a late one of our own */
+            h->own_gone[i] = 0;
+            if (now_ms() - h->own_gone_at[i] < T_OWN_LATE) return;
+        }
+    for (i = 0; i < 4; i++)
+        if (h->ghost[i] == handle + 1) return;
+    for (i = 0; i < 3 && h->ghost[i]; i++) { }
+    h->ghost[i] = handle + 1;
+    h->rescue_tries = 0;
+    log_line("system: the end of its link %#05x was read here; its controller will be freed when it calls", handle);
+}
+
+/* A game controller that is not ours calls: is the system going to ignore it?
+ * Yes if it missed the end of a link, or if it was already left alone with this
+ * caller for a whole pause and the caller is still trying. */
+static int rescue_wanted(const host_t *h, const unsigned char *addr, const unsigned char *cod)
+{
+    long now = now_ms();
+    int i, unanswered;
+
+    if (h->rescue || h->rescue_tries >= RESCUE_TRIES || !h->hci.ops->yield) return 0;
+    if (!profile_class_is_gamepad((uint32_t)cod[0] | (uint32_t)cod[1] << 8 | (uint32_t)cod[2] << 16)) return 0;
+    for (i = 0; i < HOST_MAX_PADS; i++) {
+        const link_t *l = &h->links[i];
+        int k;
+        if (l->used && !l->ready) return 0;
+        /* A pad of ours was given that handle meanwhile: the call would get
+         * another one, and nothing be gained, until that pad leaves. */
+        for (k = 0; k < 4; k++)
+            if (l->used && h->ghost[k] == l->handle + 1) return 0;
+    }
+    unanswered = h->left_at && memcmp(h->left_addr, addr, 6) == 0 &&
+                 now - h->left_at >= T_YIELD && now - h->left_at < 4 * T_YIELD;
+    return ghosts(h) || unanswered;
+}
+
+static void rescue_take(host_t *h, const unsigned char *addr)
+{
+    unsigned char p[7];
+
+    memcpy(p, addr, 6);
+    p[6] = 0x01;                        /* no role switch: the link only lives for a moment */
+    log_line("system: %s is calling and the system would not answer; taking the call to free it", addr_str(addr));
+    if (h->inquiring) send_cmd(h, OP_INQUIRY_CANCEL, NULL, 0);
+    h->inquiring = 0;
+    h->pair_until = now_ms();
+    if (!send_cmd(h, OP_ACCEPT_CONNECTION, p, 7)) return;
+    memcpy(h->rescue_addr, addr, 6);
+    h->rescue = 1;
+    h->rescue_at = now_ms();
+    h->rescue_tries++;
+}
+
+static void rescue_end(host_t *h, int status, unsigned handle)
+{
+    unsigned char p[3];
+    int i, matched = 0, known = ghosts(h);
+
+    h->rescue = 0;
+    if (status != 0) {
+        log_line("system: that call did not connect (status %#04x)", status);
+        return;
+    }
+    /* Our reads stop first, and stay stopped for the controller's next call:
+     * from here on every event is the system's. The command goes straight to
+     * the transport, as send_cmd() would open the reads again. */
+    reads_for(h, 0);
+    h->yield_at = now_ms();
+    h->left_at = 0;
+    h->hci.ops->yield(h->hci.ctx, T_YIELD);
+    put16(p, handle);
+    p[2] = 0x13;
+    h->hci.ops->cmd(h->hci.ctx, OP_DISCONNECT, p, 3);
+    for (i = 0; i < 4; i++)
+        if (h->ghost[i] == handle + 1) {
+            h->ghost[i] = 0;
+            matched = 1;
+        }
+    log_line("system: link %#05x ended with our reads stopped (%s)", handle,
+             matched ? "the one it was missing" : known ? "NOT the one it was missing" : "a guess: we never saw it end");
+    if (matched) h->rescue_tries = 0;
+    else if (h->rescue_tries >= RESCUE_TRIES) memset(h->ghost, 0, sizeof h->ghost);
+    if ((matched || !known) && h->ev.on_system_pad_freed) h->ev.on_system_pad_freed(h->ev.ud);
+}
+
 static void on_event(host_t *h, const unsigned char *ev, int len)
 {
     unsigned char p[32];
@@ -1458,11 +1580,11 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
     switch (ev[0]) {
     case 0x01:  /* Inquiry Complete */
         if (len != 3) break;            /* a damaged event: not an end of inquiry */
-        log_line("inquiry: finished (status %#04x)", ev[2]);
+        if (!h->auto_search) log_line("inquiry: finished (status %#04x)", ev[2]);
         /* Something is always in range (at home, a TV at least): a whole
          * round with nothing heard means the radio is busy elsewhere. The
          * page scan is looked at again at once instead of in a few seconds. */
-        if (h->inquiring && ev[2] == 0 && h->round_heard == 0 && now_ms() < h->pair_until) {
+        if (h->inquiring && ev[2] == 0 && h->round_heard == 0 && !h->auto_search && now_ms() < h->pair_until) {
             log_line("inquiry: nothing at all heard in a whole round: radio busy, or nothing in range (page scan checked again)");
             h->ps_check_at = 0;
         }
@@ -1500,6 +1622,10 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
         {
             db_rec *r = db_find(h, ev + 2);
             if (!r && !link_by_addr(h, ev + 2)) {
+                if (rescue_wanted(h, ev + 2, ev + 8)) {
+                    rescue_take(h, ev + 2);
+                    break;
+                }
                 /* Somebody that is not a paired pad is paging this controller:
                  * usually a DualSense reconnecting to the console, which uses
                  * this controller for that. It is the system's to answer, so it
@@ -1519,12 +1645,18 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
                  * is being linked; once the pause ends, the next call starts another. */
                 /* Never while searching: the pause would blind the search for
                  * the pad being paired. */
-                if (h->hci.ops->yield && now_ms() >= h->pair_until && !h->pair_pending_s &&
+                if (h->hci.ops->yield && (h->auto_search || now_ms() >= h->pair_until) && !h->pair_pending_s &&
                     now_ms() - h->yield_at > T_YIELD) {
                     int k, linking = 0;
                     for (k = 0; k < HOST_MAX_PADS; k++)
                         if (h->links[k].used && !h->links[k].ready) linking = 1;
                     if (!linking) {
+                        if (h->inquiring) send_cmd(h, OP_INQUIRY_CANCEL, NULL, 0);
+                        h->inquiring = 0;
+                        h->pair_until = now_ms();
+                        memcpy(h->left_addr, ev + 2, 6);
+                        h->left_at = now_ms();
+                        reads_for(h, 0);
                         h->yield_at = now_ms();
                         h->hci.ops->yield(h->hci.ctx, T_YIELD);
                     }
@@ -1560,6 +1692,10 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
         break;
 
     case 0x03:  /* Connection Complete: status, handle, addr, type, enc */
+        if (len >= 13 && h->rescue && memcmp(ev + 5, h->rescue_addr, 6) == 0) {
+            rescue_end(h, ev[2], le16(ev + 3) & 0x0FFF);
+            break;
+        }
         if (len < 13 || !(l = link_by_addr(h, ev + 5)) || l->connected) break;
         if (ev[2] != 0) {
             log_line("pad %s: connection failed (status %#04x)", addr_str(l->addr), ev[2]);
@@ -1586,9 +1722,14 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
         break;
 
     case 0x05:  /* Disconnection Complete: status, handle, reason */
-        if (len < 6 || !(l = link_by_handle(h, le16(ev + 3)))) break;
+        if (len < 6) break;
+        if (!(l = link_by_handle(h, le16(ev + 3)))) {
+            if (ev[2] == 0) ghost_note(h, le16(ev + 3) & 0x0FFF);
+            break;
+        }
         log_line("pad %s: disconnected (reason %#04x)", addr_str(l->addr), ev[5]);
         link_free(h, l);
+        h->own_gone[(h->own_gone_next - 1) & 3] = 0;    /* its end has been read */
         break;
 
     case 0x06:  /* Authentication Complete: status, handle */
@@ -1633,6 +1774,14 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
 
     case 0x0E:  /* Command Complete: credits, opcode, return parameters */
         if (len < 6) break;
+        if (le16(ev + 3) == OP_READ_RSSI && h->asked) {
+            l = h->asked;
+            h->asked = NULL;
+            if (ev[5] == 0x02) {        /* unknown connection: its end was read by the system */
+                log_line("pad %s: its link is gone", addr_str(l->addr));
+                link_free(h, l);
+            }
+        }
         h->cc_op = le16(ev + 3);
         h->cc_len = len < (int)sizeof h->cc ? len : (int)sizeof h->cc;
         memcpy(h->cc, ev, (size_t)h->cc_len);
@@ -1640,7 +1789,7 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
 
     case 0x0F:  /* Command Status: status, credits, opcode */
         if (len >= 6 && le16(ev + 4) == OP_INQUIRY) {
-            log_line("inquiry: controller answered status %#04x", ev[2]);
+            if (!h->auto_search || ev[2]) log_line("inquiry: controller answered status %#04x", ev[2]);
             if (ev[2] == 0x0C) {
                 /* Command disallowed: an inquiry is already running, probably one
                  * an earlier run left on the chip. Stop it and wait for its end
@@ -1793,6 +1942,20 @@ static void link_step(host_t *h, link_t *l, long now)
 {
     unsigned char p[3];
 
+    /* AnyController: with few event reads, the end of a link may be read by
+     * the system. A silent pad's link is asked about. */
+    if (l->ready && l->connected && !l->disconnecting && !l->off_at &&
+        (!h->asked || now - h->asked->t_asked > T_SILENT) &&
+        now - l->t_rx > (l->prof->needs_full && l->full ? T_SILENT_STREAM : T_SILENT) &&
+        now - l->t_asked > T_SILENT) {
+        l->t_asked = now;
+        put16(p, l->handle);
+        if (reads_full(h) && l->used && l->connected && send_cmd(h, OP_READ_RSSI, p, 2)) {
+            h->asked = l;
+            h->full_reads_until = now_ms() + T_FULL_READS;
+        }
+        if (!l->used) return;
+    }
     if (l->le) {
         le_step(h, l, now);
         return;
@@ -1924,6 +2087,31 @@ static void pump(host_t *h, int timeout_ms)
     }
 }
 
+/* AnyController: opens every event read and makes sure they are being served.
+ * Reads are served in the order they were queued, so after a time without ours
+ * the system's come first: the next few events, the reply to our own command
+ * among them, would be theirs. A harmless question is repeated until its answer
+ * comes here. Returns 0 if the events are being left to the system on purpose. */
+static int reads_full(host_t *h)
+{
+    int i;
+
+    if (h->yield_at && now_ms() - h->yield_at < T_YIELD) return 0;
+    if (h->reads_now >= HOST_EV_READS || !h->hci.ops->event_reads) return 1;
+    h->full_reads_until = now_ms() + T_FULL_READS;
+    reads_for(h, HOST_EV_READS);
+    for (i = 0; i < 8 && !h->dead; i++) {
+        long deadline = now_ms() + 40;
+
+        h->cc_op = 0;
+        if (!h->hci.ops->cmd(h->hci.ctx, OP_READ_BUFFER_SIZE, NULL, 0)) break;
+        while (h->cc_op != OP_READ_BUFFER_SIZE && now_ms() < deadline) pump(h, 5);
+        if (h->cc_op == OP_READ_BUFFER_SIZE) break;
+    }
+    h->full_reads_until = now_ms() + T_FULL_READS;
+    return 1;
+}
+
 static void start_inquiry(host_t *h)
 {
     /* General inquiry, ~10 s, unlimited responses. */
@@ -1935,7 +2123,7 @@ static void start_inquiry(host_t *h)
         h->round_heard = 0;
         h->inquiring = 1;
         h->inq_started = now_ms();
-        log_line("inquiry: started");
+        if (!h->auto_search) log_line("inquiry: started");
     } else {
         static int fails;
         if (fails++ < 5) log_line("inquiry: the command could not be sent");
@@ -2032,7 +2220,7 @@ static int pairing_busy(const host_t *h, long now)
 {
     int i;
 
-    if (now < h->pair_until || h->repage_at || h->defer_at) return 1;
+    if (now < h->pair_until || h->repage_at || (h->defer_at && !h->auto_search)) return 1;
     for (i = 0; i < HOST_MAX_PADS; i++)
         if (h->links[i].used && h->links[i].pairing && !h->links[i].ready) return 1;
     return 0;
@@ -2046,7 +2234,9 @@ static int radio_wanted(const host_t *h, long now)
 {
     int i;
 
-    if (pairing_busy(h, now)) return 1;
+    /* Kept light for good while searches repeat, rather than changed and
+     * changed back around each one. */
+    if (h->auto_search || pairing_busy(h, now)) return 1;
     for (i = 0; i < HOST_MAX_PADS; i++)
         if (h->links[i].used && h->links[i].ready) return 1;
     return 0;
@@ -2057,6 +2247,38 @@ static int radio_wanted(const host_t *h, long now)
 static int yielding(const host_t *h, long now)
 {
     return h->yield_at && now - h->yield_at < T_YIELD;
+}
+
+/* AnyController: whether events are needed here now. The rest of the time they
+ * are all left to the system. */
+static int reads_wanted(host_t *h, long now)
+{
+    int i;
+
+    if (pairing_busy(h, now) || now < h->full_reads_until || h->rescue || h->inquiring || h->le_scanning) return 1;
+    if (ghosts(h) && h->rescue_tries < RESCUE_TRIES) return 1;      /* to see it call */
+    for (i = 0; i < HOST_MAX_PADS; i++)
+        if (h->links[i].used && (!h->links[i].ready || h->links[i].disconnecting || h->links[i].off_at)) return 1;
+    if (h->away_since && now - h->away_since < T_AWAY_CLASSIC) {
+        for (i = 0; i < h->ndb; i++)
+            if (!link_by_addr(h, h->db[i].addr)) return 1;          /* a paired pad may call */
+    }
+    return 0;
+}
+
+int host_search(host_t *h, int ms)
+{
+    long now = now_ms();
+
+    h->auto_search = 1;
+    if (h->dead || h->rescue || pairing_busy(h, now) || yielding(h, now)) return 0;
+    h->collision_blocked = 0;
+    h->turned_down = 0;
+    h->fresh_left = FRESH_LINK_TRIES;
+    h->reject_pending = 0;
+    h->pair_until = now + ms;
+    h->search_started = now;
+    return 1;
 }
 
 void host_poll(host_t *h, int timeout_ms)
@@ -2071,8 +2293,16 @@ void host_poll(host_t *h, int timeout_ms)
     /* Event reads: all of them while pairing or waiting for a reply; while
      * idle, as many as the dialog mode says (all, unless changed). */
     if (!h->dead) {
-        int busy = pairing_busy(h, now) || now < h->full_reads_until;
-        reads_for(h, busy ? HOST_EV_READS : g_tune.idle_reads);
+        int used = 0;
+        if (h->rescue && now - h->rescue_at > T_RESCUE) {
+            log_line("system: no word of the call taken for it");
+            h->rescue = 0;
+        }
+        if (reads_wanted(h, now)) reads_full(h);
+        else reads_for(h, g_tune.idle_reads);
+        for (i = 0; i < HOST_MAX_PADS; i++) used |= h->links[i].used;
+        if (h->hci.ops->acl_reads) h->hci.ops->acl_reads(h->hci.ctx, used ? HOST_ACL_READS : 0);
+        now = now_ms();
     }
     /* First of all, so that what follows sees any event its replies brought. */
     if (!h->dead && !yielding(h, now)) {
@@ -2107,6 +2337,8 @@ void host_poll(host_t *h, int timeout_ms)
             if (!h->dead) log_line("controller silent after %d probes: transport lost", h->probes);
             h->dead = 1;
         } else if (h->probes < PROBE_TRIES && now - h->probe_at > T_PROBE_WAIT) {
+            reads_full(h);
+            h->full_reads_until = now_ms() + T_FULL_READS;
             send_cmd(h, OP_READ_BUFFER_SIZE, NULL, 0);     /* any reply will do */
             h->probe_at = now;
             h->probes++;
@@ -2123,11 +2355,11 @@ void host_poll(host_t *h, int timeout_ms)
         send_cmd(h, OP_INQUIRY_CANCEL, NULL, 0);
         h->inquiring = 0;
     }
-    if (h->defer_at && now >= h->pair_until) {
+    if (h->defer_at && now >= h->pair_until && !h->auto_search) {
         log_line("inquiry: pending candidate expired with the search window");
         h->defer_at = 0;
     } else if (h->defer_at && !linking &&
-               (now >= h->pair_until - 1000 || now - h->defer_at >= T_EIR_WAIT)) {
+               ((!h->auto_search && now >= h->pair_until - 1000) || now - h->defer_at >= T_EIR_WAIT)) {
         unsigned char rec[14];
         memcpy(rec, h->defer_rec, sizeof rec);
         h->defer_at = 0;
@@ -2352,6 +2584,7 @@ int hci_sync(host_t *h, unsigned op, const void *p, int plen)
 {
     int attempt;
 
+    if (!reads_full(h)) return 0;
     for (attempt = 1; attempt <= 3; attempt++) {
         long deadline = now_ms() + (attempt == 3 ? 3000 : 1000);
 
@@ -2442,6 +2675,7 @@ static int setup(host_t *h)
 
     h->scan_orig = h->scan_set = -1;
     h->reads_now = HOST_EV_READS;
+    if (h->hci.ops->event_len) h->hci.ops->event_len(h->hci.ctx, g_tune.ev_len);
     if (!hci_sync(h, OP_READ_BUFFER_SIZE, NULL, 0) || h->cc_len < 13) return 0;
     h->acl_mtu = le16(h->cc + 6);
     h->br.credits = h->br.max = (int)le16(h->cc + 9);
@@ -2467,7 +2701,7 @@ static int setup(host_t *h)
 
     if (hci_sync(h, OP_READ_BD_ADDR, NULL, 0) && h->cc_len >= 12) memcpy(h->bdaddr, h->cc + 6, 6);
     log_line("controller address %s", addr_str(h->bdaddr));
-    chip_report(h);
+    if (g_tune.trace) chip_report(h);
     le_setup(h);
     return 1;
 }
@@ -2514,6 +2748,7 @@ host_t *host_open(hci_t hci, const char *db_path, const host_events *ev)
     }
     db_load(h);
     ban_load(h);
+    if (h->ndb) h->away_since = now_ms();       /* AnyController: they may call at any moment */
     h->last_rx = now_ms();
     if (!setup(h)) {
         free(h);

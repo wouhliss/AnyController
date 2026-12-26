@@ -8,29 +8,33 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/BallerIsLeet/AnyController" alt="License: GPL-3.0"></a>
 </p>
 
-> **This is a fork of [BallerIsLeet/AnyController](https://github.com/BallerIsLeet/AnyController).** It adds [Bluetooth](#bluetooth) and fixes the Switch Pro Controller's +, stick click, Home and Capture buttons, which were each mapped one button off. The upstream releases don't include these changes: [build this fork](#building) to get them.
+> **This is a fork of [BallerIsLeet/AnyController](https://github.com/BallerIsLeet/AnyController).** It adds [Bluetooth](#bluetooth) and more USB controllers in the same payload, and fixes the Switch Pro Controller's +, stick click, Home and Capture buttons, which were each mapped one button off. The upstream releases don't include these changes: [build this fork](#building) to get them.
 
-Use non-PlayStation controllers on a jailbroken PS5. AnyController is an ELF payload that reads a USB controller and registers it with the PS5 as a **virtual DualSense**, so the whole system sees a normal DualSense. That includes the home screen, the user picker, the PS button menu and every game, with no game patching.
+Use non-PlayStation controllers on a jailbroken PS5. AnyController is an ELF payload that reads a USB or Bluetooth controller and registers it with the PS5 as a **virtual DualSense**, so the whole system sees a normal DualSense. That includes the home screen, the user picker, the PS button menu and every game, with no game patching.
 
 ## Supported controllers
 
 | Controller | Connection | Status |
 |---|---|---|
-| Nintendo Switch Pro Controller (`057e:2009`) | USB cable | Working |
-| Nintendo Switch Pro Controller | Bluetooth | Working, [see below](#bluetooth) |
-| Xbox 360 / XInput controllers (`045e:028e`) | USB cable or 2.4GHz dongle | Working |
+| Nintendo Switch Pro Controller | USB or Bluetooth | Working |
+| Xbox 360 / XInput controllers | USB cable or 2.4GHz dongle | Working |
 | GameSir T4 Pro | 2.4GHz dongle (X-input mode) | Working |
+| Other XInput controllers and dongles, any brand | USB | Not tested yet |
+| Xbox One and Xbox Series controllers | USB cable | Not tested yet |
+| DualShock 4 | USB or Bluetooth | Not tested yet |
+| Other HID gamepads | USB or Bluetooth | Not tested yet |
+| Xbox, 8BitDo and [others](https://github.com/andrescera/WhateverPad/blob/main/COMPATIBILITY.md) | Bluetooth | Not tested yet |
 
-Many third-party pads and dongles have an X-input mode that reports as an Xbox 360 controller, so they should work too.
+The PS5's own controllers are never touched: DualSense, pads licensed for PlayStation, wheels and flight sticks.
 
 Up to 4 controllers can be connected at once. Each one becomes its own DualSense, so local co-op works alongside a real DualSense.
 
-Tested on PS5 firmware **13.60** (upstream) and **14.22** (this fork).
+"Working" was seen on PS5 firmware **13.60** (upstream) or **14.22** (this fork).
 
 ## Requirements
 
 - A jailbroken PS5 running an ELF loader that accepts payloads on port 9021, such as [elfldr](https://github.com/ps5-payload-dev/elfldr).
-- The controller plugged into one of the PS5's USB ports (or its dongle, for wireless pads).
+- For USB, the controller or its dongle plugged into one of the PS5's ports. Bluetooth needs no dongle.
 
 ## Download
 
@@ -43,29 +47,26 @@ For the original USB-only version, get `anycontroller.elf` from the **[latest up
    python3 send_payload.py <PS5_IP> anycontroller.elf
    ```
    With Payload Manager, copy `anycontroller.elf` and `anycontroller.elf.json` into `/data/pldmgr/payloads/anycontroller/` and launch it from there.
-2. A notification says AnyController is running. Plug in the controller. You'll get a "connected as DualSense" notification and the user picker, the same as with a real DualSense.
+2. **Plug in a controller, or put it in pairing mode.** The PS5 picks it up and shows the user picker, the same as with a real DualSense. On a Switch Pro Controller, pairing mode is the small sync button next to the USB-C port.
 
 Sending the payload again replaces the copy that's already running.
 
 ## Bluetooth
 
-Bluetooth is in a separate payload, `anycontroller-bt.elf`. It does everything `anycontroller.elf` does and also pairs controllers through the PS5's own Bluetooth chip, with no dongle. The Bluetooth code comes from [AnyPad PS5](https://codeberg.org/elmonomalva0/Any-Pad-ps5) through its fork [WhateverPad](https://github.com/andrescera/WhateverPad). It has been tried on one console so far, on firmware 14.22.
+There is no pairing menu. While the PS5 is awake, AnyController looks for controllers in pairing mode every 13 seconds or so and connects the ones it finds, usually within half a minute. It ignores them in rest mode.
 
-> **Don't let the DualSense switch off while this payload is using Bluetooth.** The chip is shared with the system, and a DualSense that switches off can end up blinking blue and unable to reconnect until the PS5 is restarted. Set **Settings → System → Power Saving → Set Time Until Controllers Turn Off → Don't Turn Off** first.
-
-1. Stop any other Bluetooth controller or headphone payload.
-2. Send `anycontroller-bt.elf`. It replaces a running `anycontroller.elf`.
-3. When the notification says so, put the controller in pairing mode within 60 seconds. On a Switch Pro Controller, press the small sync button next to the USB-C port.
-4. Pick a user when the PS5 asks.
-
-- **More controllers:** pair them in the same 60 seconds, or create an empty file `/data/anycontroller/pair` over FTP to open another window.
-- **Pairings last until the payload stops.** Until then a controller that was switched off reconnects by itself.
-- **Switching a controller off:** it is switched off when the payload stops, when the PS5 goes to rest mode, and when it is disconnected from the PS5 menu (not confirmed on a console yet). On a Switch Pro Controller you can also press the sync button once.
-- **If nobody pairs**, the chip is released about 30 seconds after the window closes.
-- **Rest mode:** Bluetooth is closed before rest and opened again after waking.
+- **Adding another controller:** put down the Bluetooth controllers already connected for 10 seconds first. Nobody is searched for while one is being played with, because searching costs them air time.
+- **Any controller in pairing mode nearby is picked up**, including one you meant to pair with something else.
+- **Pairings last until the payload stops.** Until then a controller that was switched off reconnects when switched on. After 10 minutes off it may need pairing again.
+- **Switching a controller off:** it is switched off when the payload stops and when the PS5 goes to rest mode. Disconnecting it from the PS5 menu should do the same (not confirmed on a console yet). On a Switch Pro Controller you can also press the sync button once.
+- **Turning Bluetooth off:** create an empty file `/data/anycontroller/no_bluetooth` and send the payload again. USB controllers keep working.
 - **Problems:** the log is `/data/anycontroller/bluetooth.log`. It contains your controllers' Bluetooth addresses.
 
-Other pads the Bluetooth host knows (DualShock 4, Xbox, 8BitDo and more) are listed in [WhateverPad's compatibility list](https://github.com/andrescera/WhateverPad/blob/main/COMPATIBILITY.md).
+### The DualSense blinking blue
+
+The DualSense shares the Bluetooth chip with these controllers. In AnyPad PS5 and projects based on it, a DualSense that switches off can stay blinking blue until the console restarts: the payload reads the "disconnected" event meant for the PS5, which then believes the DualSense is still there.
+
+This fork leaves those events to the PS5 except while it is searching or connecting a controller. If it still reads one, it tries to make the chip send it again the next time the DualSense calls, and asks you to press PS once more. **This has not been confirmed on a console yet.** Until it is, the safe setting is **Settings → System → Power Saving → Set Time Until Controllers Turn Off → Don't Turn Off**.
 
 ## Button mapping
 
@@ -98,8 +99,7 @@ Requires the PS5 payload SDK from **[ps5-payload-dev/sdk](https://github.com/ps5
 ```bash
 export PS5_PAYLOAD_SDK=/path/to/installed/sdk
 make
-make send PS5_HOST=<PS5_IP>      # USB only
-make send-bt PS5_HOST=<PS5_IP>   # USB and Bluetooth
+make send PS5_HOST=<PS5_IP>
 ```
 
 On Windows, `build_ps5.sh` runs the same build from WSL.
@@ -122,10 +122,11 @@ The [Release workflow](.github/workflows/release.yml) builds the payload and pub
 </p>
 
 - **Virtual DualSense:** `/dev/hid` accepts three ioctls (add device, insert input, delete device) that libScePad uses for virtual pads, and it doesn't check who is calling. A payload can register a pad the kernel treats as a real DualSense. Interface discovered by [FGG-XSense](https://github.com/FGGstore/FGG-XSense). See [`src/vpad.c`](src/vpad.c).
-- **USB access:** the PS5 has no `uhid` device. Controllers appear only as FreeBSD `ugen` nodes (`/dev/usb/B.A.E`). AnyController identifies devices by their USB descriptor, detaches Sony's HID driver, claims the interface and reads reports from the interrupt endpoints. See [`src/transport/usb.c`](src/transport/usb.c).
+- **USB access:** the PS5 has no `uhid` device. Controllers appear only as FreeBSD `ugen` nodes (`/dev/usb/B.A.E`). AnyController identifies devices by their USB descriptor (known controllers by ID, others by the kind of interface they have), detaches Sony's HID driver, claims the interface and reads reports from the interrupt endpoints. See [`src/transport/usb.c`](src/transport/usb.c).
 - **Switch Pro Controller:** over USB it drops off the bus every second or so until the host sends the USB handshake and the "no timeout" command. The driver sends the same sequence as Linux's `hid-nintendo`, then enables full 0x30 reports and the motion sensor. See [`src/controllers/switch_pro.c`](src/controllers/switch_pro.c).
 - **Xbox 360 / XInput:** standard 20-byte input reports. The driver sends the player-LED command on connect, which also makes multi-mode dongles stay in X-input mode instead of cycling. See [`src/controllers/xbox360.c`](src/controllers/xbox360.c).
-- **Bluetooth:** the HCI endpoints of the internal chip (`/dev/ugen0.2`) are read alongside Sony's driver, without detaching it. Each packet goes to whichever reader is first, so the host keeps many reads pending and retries what it misses. See [`src/transport/bluetooth.c`](src/transport/bluetooth.c) and [`src/bluetooth/`](src/bluetooth/NOTICE.md).
+- **Bluetooth:** the HCI endpoints of the internal chip (`/dev/ugen0.2`) are read alongside Sony's driver, without detaching it. Each packet goes to whichever reader is first, so the host keeps many reads pending while it needs them, none otherwise, and retries what it misses. See [`src/transport/bluetooth.c`](src/transport/bluetooth.c) and [`src/bluetooth/`](src/bluetooth/NOTICE.md).
+- **Xbox One / Series:** the PS5 enumerates these but never configures them. The driver does, then sends the start-up messages worked out by FGG-XSense. See [`src/controllers/xbox_one.c`](src/controllers/xbox_one.c).
 - **Brief drops:** if a controller drops off USB, its virtual DualSense is kept for 3 seconds. A quick reconnect then resumes on the same pad, without a disconnect or user re-pick.
 
 ### Adding a controller
@@ -146,12 +147,11 @@ AnyController logs to the kernel log. With a klog server running on the console 
 
 - Rumble from games, and the light bar
 - Motion controls (gyro)
-- Other controller families (Xbox One/Series, DualShock 4, generic HID gamepads)
 - The Create button bit is unverified
 
 ## Credits
 
-- [FGG-XSense](https://github.com/FGGstore/FGG-XSense): discovery of the `/dev/hid` virtual pad interface
+- [FGG-XSense](https://github.com/FGGstore/FGG-XSense): discovery of the `/dev/hid` virtual pad interface, and the Xbox One / Series protocol on PS5
 - [AnyPad PS5](https://codeberg.org/elmonomalva0/Any-Pad-ps5) by elmonomalvad0 and its fork [WhateverPad](https://github.com/andrescera/WhateverPad): the Bluetooth host
 - [ps5-wireless-pads](https://github.com/AngelLopezTorres/ps5-wireless-pads) and PadBridge PS5: rest-mode handling
 - [ps5-payload-dev](https://github.com/ps5-payload-dev): the payload SDK, ELF loader and klog server

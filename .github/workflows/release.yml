@@ -57,19 +57,19 @@ jobs:
         run: |
           export PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
           make
-          file anycontroller.elf anycontroller-bt.elf
+          file anycontroller.elf
 
       # Payload Manager metadata: copy the .elf and .elf.json together into
       # /data/pldmgr/payloads/anycontroller/.
       - name: Checksums and metadata
         run: |
           sha=$(sha256sum anycontroller.elf | cut -d' ' -f1)
-          sha256sum anycontroller.elf anycontroller-bt.elf > SHA256SUMS
+          sha256sum anycontroller.elf > SHA256SUMS
           cat > anycontroller.elf.json <<META
           {
             "name": "AnyController",
             "filename": "anycontroller.elf",
-            "description": "Use Switch Pro and Xbox/XInput controllers as a virtual DualSense",
+            "description": "Use other controllers, over USB or Bluetooth, as a virtual DualSense",
             "version": "${TAG}",
             "checksum": "${sha}",
             "category": "Utilities",
@@ -85,7 +85,6 @@ jobs:
           generate_release_notes: true
           files: |
             anycontroller.elf
-            anycontroller-bt.elf
             anycontroller.elf.json
             SHA256SUMS
           body: |
@@ -103,7 +102,7 @@ jobs:
             (USB or 2.4GHz dongle). It appears as a DualSense, user picker and PS button
             included. See the README for the button mapping.
 
-            For Bluetooth controllers send `anycontroller-bt.elf` instead, and read the
-            Bluetooth section of the README first.
+            For Bluetooth, put the controller in pairing mode instead of plugging it in.
+            Read the Bluetooth section of the README first.
 
             Verify your download against `SHA256SUMS`.

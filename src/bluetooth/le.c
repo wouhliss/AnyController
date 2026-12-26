@@ -421,7 +421,7 @@ void le_poll(host_t *h, long now)
 
     if (!h->le_ok) return;
     if (now < h->pair_until) want = 1;
-    for (i = 0; i < h->ndb && !want; i++) {
+    for (i = 0; i < h->ndb && !want && h->away_since && now - h->away_since < T_AWAY_LE; i++) {
         int linked = 0;
         if (!h->db[i].le) continue;
         for (j = 0; j < HOST_MAX_PADS; j++)

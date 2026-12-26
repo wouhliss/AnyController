@@ -1,8 +1,8 @@
 /*
  * USB transport — the PS5 exposes USB devices only through FreeBSD's ugen
  * driver (/dev/ugenB.A, /dev/usb/B.A.E). There is no uhid. Devices are
- * identified with USB_GET_DEVICE_DESC on the control node, Sony's own HID
- * driver is detached, and reports are read/written on the endpoint node.
+ * identified by VID/PID or, failing that, by the kind of interface they have
+ * (XInput, Xbox One, HID gamepad), Sony's own HID driver is detached, and reports are read/written on the endpoint node.
  */
 
 #ifndef TRANSPORT_USB_H
@@ -14,6 +14,7 @@
 
 #define USB_MAX_DEVICES     MAX_CONTROLLERS
 #define USB_MAX_ENDPOINT    15
+#define USB_REPORT_DESC_MAX 1024
 
 typedef struct {
     int       ctrl_fd;      /* /dev/usb/B.A.0 — held to keep the interface claimed */
@@ -23,12 +24,17 @@ typedef struct {
     uint16_t  product_id;
     char      name[16];     /* "B.A" */
     bool      active;
+    int       report_desc_len;                  /* HID gamepads only */
+    uint8_t   report_desc[USB_REPORT_DESC_MAX];
 } UsbDevice;
 
 /* Find one supported controller that isn't already open and fill in
  * ctrl->driver / fd / transport. Does not call driver->init.
  * Returns 0 if a controller was opened, -1 if none is available. */
 int usb_open_next_controller(Controller *ctrl);
+
+/* The open device behind ctrl->fd, or NULL. */
+const UsbDevice *usb_device(int fd);
 
 /* Read one raw report. Returns bytes read, 0 if none pending, -1 on
  * disconnect/error. Non-blocking. */

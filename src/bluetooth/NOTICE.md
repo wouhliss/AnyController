@@ -1,9 +1,13 @@
 # Bluetooth host
 
 These files are not original to AnyController. They are copied under
-GPL-3.0-or-later. The only changes are marked `AnyController` in `host.c`,
-`host.h`, `host_int.h`, `profiles.c` and `profiles.h`: controllers are switched
-off, not just let go, when they are disconnected (December 2026).
+GPL-3.0-or-later. Changes made in December 2026 are marked `AnyController`:
+
+- controllers are switched off, not just let go, when they are disconnected;
+- searches repeat in short bursts instead of one pairing window;
+- event and ACL reads are kept only while they are needed, and events are read
+  whole, so that the system gets the events of its own controllers;
+- a system controller whose disconnection was read here is freed when it calls.
 
 | Files | From | Commit |
 |---|---|---|

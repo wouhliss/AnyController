@@ -9,9 +9,9 @@
 #include "../include/controller.h"
 #include "../include/vpad.h"
 #include "../include/transport/usb.h"
-#ifdef ANYCONTROLLER_BLUETOOTH
 #include "../include/transport/bluetooth.h"
-#endif
+#include "bluetooth/ps5_power.h"
+#include "bluetooth/suspend.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,17 +30,11 @@
 #define PID_FILE        "/data/anycontroller.pid"
 #define SCAN_EVERY_N    3   /* frames between USB rescans (~25ms) */
 
-/* How long to wait for a replaced instance to exit. The Bluetooth build has
- * pads to disconnect and chip settings to put back, and gives up on that
- * after STOP_MAX_S. */
+/* How long to wait for a replaced instance to exit. It has Bluetooth pads to
+ * switch off and chip settings to put back, and gives up on that after
+ * STOP_MAX_S. */
 #define STOP_MAX_S      10
 #define TAKEOVER_MS     12000
-
-#ifdef ANYCONTROLLER_BLUETOOTH
-#define BUILD_NAME      " (USB + Bluetooth)"
-#else
-#define BUILD_NAME      ""
-#endif
 
 typedef struct {
     char useless1[45];
@@ -67,6 +61,7 @@ static Controller controllers[MAX_CONTROLLERS];
 static Vpad      *vpads[MAX_CONTROLLERS];
 
 static volatile bool running = true;
+static bool awake = true;
 
 static void signal_handler(int sig)
 {
@@ -367,7 +362,7 @@ static void service_usb(void)
     static unsigned frame;
 
     uint64_t now = get_time_us();
-    if (!running || now < next_us)
+    if (!running || !awake || now < next_us)
         return;
     /* A little early, so a sleep of one interval never lands just before it. */
     next_us = now + POLL_INTERVAL_US - 500;
@@ -381,7 +376,6 @@ static void service_usb(void)
     expire_grace(now);
 }
 
-#ifdef ANYCONTROLLER_BLUETOOTH
 /* A chip that stopped answering must not keep the process, and with it the
  * chip, alive. The kernel frees both on exit. */
 static void stop_timeout(int sig)
@@ -389,7 +383,38 @@ static void stop_timeout(int sig)
     (void)sig;
     _exit(0);
 }
-#endif
+
+/* Controllers are only served while the console is awake. On the way to rest
+ * mode everything is let go of, and picked up again once it has been awake for
+ * a moment. A console whose state cannot be read counts as awake. */
+static bool console_awake(void)
+{
+    static suspend_t power = { SUS_ACTIVE, 0 };
+    static uint64_t next_us;
+
+    uint64_t now = get_time_us();
+    if (now >= next_us) {
+        next_us = now + (uint64_t)suspend_poll_ms(&power) * 1000;
+        switch (suspend_step(&power, power_state(), (long)(now / 1000))) {
+        case SUS_DO_SUSPEND:
+            klog_printf("[AnyController] rest mode: letting go of every controller\n");
+            awake = false;      /* before bt_sleep, which calls service_usb while it waits */
+            for (int i = 0; i < MAX_CONTROLLERS; i++)
+                if (controllers[i].state == CTRL_STATE_CONNECTED || vpads[i])
+                    drop_slot(i, "rest mode");
+            bt_sleep();
+            break;
+        case SUS_DO_RESUME:
+            klog_printf("[AnyController] awake again\n");
+            bt_wake();
+            break;
+        default:
+            break;
+        }
+    }
+    awake = power.state == SUS_ACTIVE;
+    return awake;
+}
 
 int main(void)
 {
@@ -414,23 +439,23 @@ int main(void)
     for (int i = 0; i < MAX_CONTROLLERS; i++)
         controllers[i].fd = -1;
 
-    notify("AnyController v%d.%d.%d" BUILD_NAME " running - plug in a controller",
+    notify("AnyController v%d.%d.%d running - plug in a controller or put it in pairing mode",
            ANYCONTROLLER_VERSION_MAJOR, ANYCONTROLLER_VERSION_MINOR,
            ANYCONTROLLER_VERSION_PATCH);
 
-#ifdef ANYCONTROLLER_BLUETOOTH
     const BtHooks bt_hooks = { notify, service_usb };
     bt_init(&bt_hooks);
-#endif
 
     while (running) {
         uint64_t frame_start = get_time_us();
 
+        if (!console_awake()) {
+            usleep(100000);
+            continue;
+        }
         service_usb();
-#ifdef ANYCONTROLLER_BLUETOOTH
         if (bt_poll(4))
             continue;
-#endif
         uint64_t elapsed = get_time_us() - frame_start;
         if (elapsed < POLL_INTERVAL_US)
             usleep(POLL_INTERVAL_US - elapsed);
@@ -440,11 +465,9 @@ int main(void)
     for (int i = 0; i < MAX_CONTROLLERS; i++)
         if (controllers[i].state == CTRL_STATE_CONNECTED || vpads[i])
             drop_slot(i, "shutdown");
-#ifdef ANYCONTROLLER_BLUETOOTH
     signal(SIGALRM, stop_timeout);
     alarm(STOP_MAX_S);
     bt_shutdown();
-#endif
     vpad_shutdown();
     usb_shutdown();
     notify("AnyController stopped");

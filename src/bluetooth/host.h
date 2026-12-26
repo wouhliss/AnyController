@@ -33,6 +33,9 @@ typedef struct {
      * menu keeps serving. Must be quick and must not call into the host.
      * NULL: nothing to do. */
     void (*idle)(void *ud);
+    /* AnyController: one of the system's own controllers was stuck and has
+     * just been freed; switched on again, it should connect. NULL: ignored. */
+    void (*on_system_pad_freed)(void *ud);
 } host_events;
 
 /* Prepares the controller and loads the paired pads from db_path. Returns
@@ -44,6 +47,10 @@ void host_poll(host_t *h, int timeout_ms);
 
 /* Searches for pads in pairing mode for `seconds`. */
 int  host_pair(host_t *h, int seconds);
+
+/* AnyController: one short search, meant to be repeated. Returns 0 if it cannot
+ * start now: a pad is being linked, or the system is being left alone. */
+int  host_search(host_t *h, int ms);
 
 /* Sends rumble and lights to the pad in `slot`. Returns 0 if it is not
  * connected or takes no output. */
