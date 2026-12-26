@@ -13,6 +13,7 @@
 #include "../bluetooth/suspend.h"
 #include "../bluetooth/util.h"
 
+#include <errno.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -31,6 +32,9 @@
 /* A pad found at the very end of the window still gets this long to finish
  * pairing before an unused chip is closed. */
 #define LATE_PAD_MS    30000
+/* A virtual DualSense that refuses input for this long is gone: disconnected
+ * from the PS5's own menu. */
+#define VPAD_GONE_MS   1000
 
 typedef enum {
     BT_CLOSED,      /* chip not in use */
@@ -42,9 +46,9 @@ static BtHooks   hooks;
 static BtState   state;
 static host_t   *host;
 static Vpad     *pads[HOST_MAX_PADS];
+static long      refused_since[HOST_MAX_PADS];   /* 0: input is accepted */
 static bool      want_pairing;      /* open a window once the chip is open */
 static bool      reopening;         /* after rest mode: back off, don't pair */
-static bool      submit_failed;
 static int       tries;
 static long      next_try_ms;
 static long      next_flag_ms;
@@ -92,6 +96,7 @@ static void to_normalized(const pad_state *st, NormalizedInput *out)
 static void on_connect(void *ud, int slot, const pad_info *info)
 {
     (void)ud;
+    refused_since[slot] = 0;
     pads[slot] = vpad_create(VPAD_DEFAULT_USER);
     if (!pads[slot]) {
         log_line("slot %d: no virtual DualSense available", slot);
@@ -111,9 +116,25 @@ static void on_state(void *ud, int slot, const pad_state *st)
     if (!pads[slot])
         return;
     to_normalized(st, &input);
-    if (vpad_submit_input(pads[slot], &input) != 0 && !submit_failed) {
-        submit_failed = true;
-        log_line("slot %d: input submit failed", slot);
+    if (vpad_submit_input(pads[slot], &input) == 0) {
+        refused_since[slot] = 0;
+    } else if (!refused_since[slot]) {
+        refused_since[slot] = now_ms();
+        log_line("slot %d: the virtual DualSense refused input (errno %d)", slot, errno);
+    }
+}
+
+/* The PS5 took a virtual DualSense away: switch its controller off too, as a
+ * real one would be. */
+static void follow_removed_pads(long now)
+{
+    for (int i = 0; i < HOST_MAX_PADS; i++) {
+        if (!pads[i] || !refused_since[i] || now - refused_since[i] < VPAD_GONE_MS)
+            continue;
+        log_line("slot %d: disconnected by the console, switching the controller off", i);
+        vpad_destroy(pads[i]);
+        pads[i] = NULL;
+        host_power_off(host, i);
     }
 }
 
@@ -136,15 +157,21 @@ static void on_idle(void *ud)
 
 /* ---- the chip ------------------------------------------------------------ */
 
-static void close_chip(void)
+static void remove_pads(void)
 {
-    /* Virtual pads first: they outlive the process if it is cut off while
-     * waiting for the chip. */
     for (int i = 0; i < HOST_MAX_PADS; i++) {
         vpad_destroy(pads[i]);
         pads[i] = NULL;
     }
+}
+
+static void close_chip(void)
+{
+    /* Virtual pads first: they outlive the process if it is cut off while
+     * waiting for the chip. Again after, for one that connected meanwhile. */
+    remove_pads();
     host_close(host);
+    remove_pads();
     host = NULL;
     state = BT_CLOSED;
 }
@@ -176,7 +203,6 @@ static void try_open(void)
         host = host_open(hci, DB_PATH, &ev);
         if (host) {
             state = BT_OPEN;
-            submit_failed = false;
             pairing_seen_ms = now_ms();
             log_line("Bluetooth open after %d tries", tries);
             if (hci.ops->missing_reads && hci.ops->missing_reads(hci.ctx) > 0)
@@ -271,6 +297,7 @@ bool bt_poll(int wait_ms)
 
     host_poll(host, wait_ms);
     now = now_ms();
+    follow_removed_pads(now);
 
     if (host_transport_lost(host)) {
         bool pairing = host_pairing_left(host) > 0;

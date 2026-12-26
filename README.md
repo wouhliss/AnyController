@@ -60,6 +60,7 @@ Bluetooth is in a separate payload, `anycontroller-bt.elf`. It does everything `
 
 - **More controllers:** pair them in the same 60 seconds, or create an empty file `/data/anycontroller/pair` over FTP to open another window.
 - **Pairings last until the payload stops.** Until then a controller that was switched off reconnects by itself.
+- **Switching a controller off:** it is switched off when the payload stops, when the PS5 goes to rest mode, and when it is disconnected from the PS5 menu (not confirmed on a console yet). On a Switch Pro Controller you can also press the sync button once.
 - **If nobody pairs**, the chip is released about 30 seconds after the window closes.
 - **Rest mode:** Bluetooth is closed before rest and opened again after waking.
 - **Problems:** the log is `/data/anycontroller/bluetooth.log`. It contains your controllers' Bluetooth addresses.

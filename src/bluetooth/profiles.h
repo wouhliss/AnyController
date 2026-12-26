@@ -57,6 +57,10 @@ typedef struct pad_profile {
 
 const pad_profile *profile_find(uint16_t vid, uint16_t pid);
 
+/* AnyController: writes the report that switches the pad off, or returns 0 if
+ * the profile knows none (most pads switch off when their link ends). */
+int profile_power_off(const pad_profile *prof, void *ctx, uint8_t *buf, int max);
+
 /* Major class 5 (peripheral) with a gamepad or joystick minor class. */
 int profile_class_is_gamepad(uint32_t class_of_device);
 

@@ -1,7 +1,9 @@
 # Bluetooth host
 
-These files are not original to AnyController. They are copied unmodified, under
-GPL-3.0-or-later.
+These files are not original to AnyController. They are copied under
+GPL-3.0-or-later. The only changes are marked `AnyController` in `host.c`,
+`host.h`, `host_int.h`, `profiles.c` and `profiles.h`: controllers are switched
+off, not just let go, when they are disconnected (December 2026).
 
 | Files | From | Commit |
 |---|---|---|

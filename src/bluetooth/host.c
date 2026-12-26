@@ -1801,6 +1801,17 @@ static void link_step(host_t *h, link_t *l, long now)
         if (now - l->t_create > T_CONN_TIMEOUT) link_disconnect(h, l, "no connection");
         return;
     }
+    if (l->off_at) {                    /* AnyController: see host_power_off() */
+        if (!l->disconnecting && now - l->off_at >= T_POWER_OFF)
+            link_disconnect(h, l, "switched off");
+        else if (l->disconnecting && now - l->off_at >= T_POWER_OFF + T_OFF_LOST) {
+            /* The end of the link went to the system's driver. Kept, it would
+             * make the pad's next call look like one still being set up. */
+            log_line("pad %s: end of its link not seen, let go anyway", addr_str(l->addr));
+            link_free(h, l);
+        }
+        return;
+    }
     if (l->disconnecting) return;
     /* A pairing event lost on the way (taken by the system's driver, which
      * reads the same pipe) would leave the pairing waiting for the whole
@@ -2210,6 +2221,27 @@ int host_set_output(host_t *h, int slot, const pad_output *out)
     return send_output(h, l);
 }
 
+void host_power_off(host_t *h, int slot)
+{
+    unsigned char buf[32];
+    link_t *l;
+    int n = 0;
+
+    if (slot < 0 || slot >= HOST_MAX_PADS) return;
+    l = &h->links[slot];
+    if (!l->used || l->disconnecting || l->off_at) return;
+    if (l->connected && l->ready)
+        n = profile_power_off(l->prof, l->pctx.bytes, buf + 1, (int)sizeof buf - 1);
+    if (n > 0 && send_report(h, l, buf, n)) {
+        /* The link is not ended at once: that could drop the command before
+         * it is on the air. link_step() ends it if the pad does not. */
+        log_line("pad %s: told to switch off", addr_str(l->addr));
+        l->off_at = now_ms();
+        return;
+    }
+    link_disconnect(h, l, "switched off");
+}
+
 int host_connected(const host_t *h, int slot)
 {
     return slot >= 0 && slot < HOST_MAX_PADS && h->links[slot].used && h->links[slot].ready;
@@ -2500,6 +2532,20 @@ void host_close(host_t *h)
     long deadline;
 
     if (!h) return;
+    if (!h->dead) {                     /* AnyController: pads are switched off, not just let go */
+        int waiting = 0;
+        for (i = 0; i < HOST_MAX_PADS; i++) {
+            if (!h->links[i].used || !h->links[i].ready) continue;
+            host_power_off(h, i);
+            waiting |= h->links[i].off_at != 0;
+        }
+        deadline = now_ms() + T_POWER_OFF;
+        while (waiting && !h->dead && now_ms() < deadline) {
+            pump(h, 20);
+            waiting = 0;
+            for (i = 0; i < HOST_MAX_PADS; i++) waiting |= h->links[i].used && h->links[i].off_at != 0;
+        }
+    }
     for (i = 0; i < HOST_MAX_PADS; i++) {
         if (!h->links[i].used) continue;
         if (h->dead) link_free(h, &h->links[i]);    /* nothing to tell the pad */

@@ -103,6 +103,8 @@
 #define FRESH_LINK_TRIES    1   /* links dropped and made again in one search when the pad has no resources for a channel */
 #define T_FRESH_LINK     3000   /* between dropping such a link and calling again */
 #define T_EIR_WAIT     20000    /* a pad found with an empty answer: wait this long for a complete one before calling it */
+#define T_POWER_OFF      400    /* AnyController: a pad told to switch off gets this long to end the link itself */
+#define T_OFF_LOST      2000    /* ... and its Disconnection Complete this long to arrive */
 #define T_PROBE_WAIT    2000    /* between probes */
 #define PROBE_TRIES        3
 
@@ -230,6 +232,7 @@ typedef struct {
 
     chan sdp, ctrl, intr;
     int ready, disconnecting;
+    long off_at;                    /* AnyController: told to switch off then, 0 if not */
 
     unsigned char rx[1024];
     int rx_len, rx_need;

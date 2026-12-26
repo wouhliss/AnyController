@@ -823,3 +823,14 @@ int profile_class_is_gamepad(uint32_t cod)
 
     return major == 5 && (minor == 1 || minor == 2);
 }
+
+/* AnyController: Nintendo pads stay on when their link ends, unless they are
+ * told to sleep first (subcommand 0x06, "set HCI state", argument 0). */
+int profile_power_off(const pad_profile *prof, void *ctx, uint8_t *buf, int max)
+{
+    static const uint8_t sleep_mode[1] = { 0x00 };
+
+    /* joycon_ctx starts with the switch_ctx that switch_subcmd needs. */
+    if (!prof || (prof->parse != switch_parse && prof->parse != joycon_parse)) return 0;
+    return switch_subcmd(ctx, 0x06, sleep_mode, 1, buf, max);
+}
