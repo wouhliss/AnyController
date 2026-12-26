@@ -105,11 +105,13 @@ jobs:
 
             ## Use
 
-            Plug in a Switch Pro Controller (USB) or an Xbox 360 / XInput controller
-            (USB or 2.4GHz dongle). It appears as a DualSense, user picker and PS button
-            included. See the README for the button mapping.
+            Plug in a controller, or put it in pairing mode for Bluetooth. It appears as a
+            DualSense, user picker and PS button included. The README lists the supported
+            controllers, which of them have been tested, and the button mapping.
 
-            For Bluetooth, put the controller in pairing mode instead of plugging it in.
-            Read the Bluetooth section of the README first.
+            **Before using Bluetooth**, set Settings > System > Power Saving > Set Time Until
+            Controllers Turn Off > Don't Turn Off. A DualSense that switches off while
+            Bluetooth is in use may stay blinking blue until the PS5 restarts. There is a fix
+            for this, but it has not been confirmed on a console yet: see the README.
 
             Built with PS5 payload SDK ${{ env.SDK_VERSION }}. Verify your download against `SHA256SUMS`.

@@ -3,12 +3,12 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/BallerIsLeet/AnyController/releases/latest"><img src="https://img.shields.io/github/v/release/BallerIsLeet/AnyController" alt="Latest release"></a>
-  <a href="https://github.com/BallerIsLeet/AnyController/actions/workflows/build.yml"><img src="https://github.com/BallerIsLeet/AnyController/actions/workflows/build.yml/badge.svg" alt="Build"></a>
+  <a href="https://github.com/wouhliss/AnyController/releases/latest"><img src="https://img.shields.io/github/v/release/wouhliss/AnyController" alt="Latest release"></a>
+  <a href="https://github.com/wouhliss/AnyController/actions/workflows/build.yml"><img src="https://github.com/wouhliss/AnyController/actions/workflows/build.yml/badge.svg" alt="Build"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/BallerIsLeet/AnyController" alt="License: GPL-3.0"></a>
 </p>
 
-> **This is a fork of [BallerIsLeet/AnyController](https://github.com/BallerIsLeet/AnyController).** It adds [Bluetooth](#bluetooth) and more USB controllers in the same payload, and fixes the Switch Pro Controller's +, stick click, Home and Capture buttons, which were each mapped one button off. The upstream releases don't include these changes: [build this fork](#building) to get them.
+> **This is a fork of [BallerIsLeet/AnyController](https://github.com/BallerIsLeet/AnyController).** It adds [Bluetooth](#bluetooth) and more USB controllers in the same payload, and fixes the Switch Pro Controller's +, stick click, Home and Capture buttons, which were each mapped one button off. The upstream releases don't include these changes: use [this fork's releases](https://github.com/wouhliss/AnyController/releases/latest).
 
 Use non-PlayStation controllers on a jailbroken PS5. AnyController is an ELF payload that reads a USB or Bluetooth controller and registers it with the PS5 as a **virtual DualSense**, so the whole system sees a normal DualSense. That includes the home screen, the user picker, the PS button menu and every game, with no game patching.
 
@@ -41,7 +41,7 @@ Up to 4 controllers can be connected at once. Each one becomes its own DualSense
 
 ## Download
 
-For the original USB-only version, get `anycontroller.elf` from the **[latest upstream release](https://github.com/BallerIsLeet/AnyController/releases/latest)**. No toolchain is needed. Each release also has a `SHA256SUMS` file to verify the download, and an `anycontroller.elf.json` for Payload Manager.
+Get `anycontroller.elf` from the **[latest release](https://github.com/wouhliss/AnyController/releases/latest)**. No toolchain is needed. Each release also has a `SHA256SUMS` file to verify the download, and an `anycontroller.elf.json` for Payload Manager.
 
 ## Usage
 
