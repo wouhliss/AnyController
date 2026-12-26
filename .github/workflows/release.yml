@@ -48,13 +48,11 @@ jobs:
       # Always the newest release: new firmware is supported through the SDK.
       - name: Install latest PS5 payload SDK
         run: |
-          latest=$(curl -fsSLI -o /dev/null -w '%{url_effective}' \
-            https://github.com/ps5-payload-dev/sdk/releases/latest)
-          SDK_VERSION=${latest##*/}
-          case "$SDK_VERSION" in
-            v[0-9]*) ;;
-            *) echo "::error::Could not find the latest SDK release ($latest)"; exit 1 ;;
-          esac
+          url=https://github.com/ps5-payload-dev/sdk/releases/latest/download/ps5-payload-sdk.zip
+          # Redirects to .../releases/download/<version>/ps5-payload-sdk.zip
+          SDK_VERSION=$(curl -fsSI "$url" | tr -d '\r' |
+            sed -n 's#^[Ll]ocation: .*/releases/download/\([^/]*\)/.*#\1#p')
+          test -n "$SDK_VERSION" || { echo "::error::Could not find the latest SDK release"; exit 1; }
           echo "SDK_VERSION=$SDK_VERSION" >> "$GITHUB_ENV"
           echo "::notice::PS5 payload SDK $SDK_VERSION"
           curl -fsSL -o sdk.zip \
