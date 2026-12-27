@@ -126,7 +126,7 @@ void le_random(uint8_t *out, int n)
     }
 }
 
-static const uint8_t *link_id_addr(const link_t *l)
+const uint8_t *link_id_addr(const link_t *l)
 {
     return l->le_s.id_addr[0] | l->le_s.id_addr[1] | l->le_s.id_addr[2] |
            l->le_s.id_addr[3] | l->le_s.id_addr[4] | l->le_s.id_addr[5]
@@ -260,7 +260,6 @@ void le_setup(host_t *h)
         log_line("le: %d LE buffers of %u bytes", h->lep.max, h->le_mtu);
     }
     hci_sync(h, OP_LE_SET_SCAN_PARAMS, scan, 7);
-    h->le_scan_pace = 1;
     h->le_foreign = 0;
     for (unsigned n = 0; n < LE_HANDLES; n++)
         if (le_handle_open(h, LE_HANDLE_FIRST + n)) {
@@ -558,22 +557,12 @@ void le_scan_stop(host_t *h)
 
 void le_poll(host_t *h, long now)
 {
-    int want = 0, i, j;
+    int want = 0, i;
     uint8_t p[2];
 
     if (!h->le_ok) return;
     if (now < h->pair_until) want = 1;
-    for (i = 0; i < h->ndb && want != 1 && h->away_since; i++) {
-        int linked = 0, slow = now - h->away_since >= T_AWAY_LE;
-        if (!h->db[i].le) continue;
-        /* AnyController: a Switch 2 pad is waited for longer, listening one
-         * tenth of the time. It calls for seconds when a button is pressed. */
-        if (slow && (!ns2_known(&h->db[i]) || now - h->away_since >= T_AWAY_LE_SLOW)) continue;
-        for (j = 0; j < HOST_MAX_PADS; j++)
-            if (h->links[j].used && h->links[j].le &&
-                memcmp(link_id_addr(&h->links[j]), h->db[i].addr, 6) == 0) linked = 1;
-        if (!linked) want = slow ? 2 : 1;
-    }
+    if (h->le_listen) want = 1;                 /* AnyController: for paired ones, see mind_the_door() */
     for (i = 0; i < HOST_MAX_PADS; i++)
         if (h->links[i].used && ((h->links[i].le && !h->links[i].connected) || h->links[i].off_at)) want = 0;
     /* Nor while a Classic pad is being called or set up: the scan takes the
@@ -587,18 +576,6 @@ void le_poll(host_t *h, long now)
     /* Sent again now and then: its reply may have gone astray. */
     if (want != h->le_scanning || (want && now - h->t_scan > T_SCAN_REFRESH)) {
         p[0] = p[1] = 0;
-        if (want && want != h->le_scan_pace) {
-            /* AnyController: active, 60 ms every 60 or 30 ms every 320. Only
-             * taken while the scan is off. */
-            uint8_t scan[7] = { 0x01, 0x60, 0x00, 0x60, 0x00, 0x00, 0x00 };
-            if (want == 2) {
-                put16(scan + 1, 0x0200);
-                put16(scan + 3, 0x0030);
-            }
-            send_cmd(h, OP_LE_SET_SCAN_ENABLE, p, 2);
-            send_cmd(h, OP_LE_SET_SCAN_PARAMS, scan, 7);
-            h->le_scan_pace = want;
-        }
         p[0] = want != 0;
         send_cmd(h, OP_LE_SET_SCAN_ENABLE, p, 2);
         h->le_scanning = want;

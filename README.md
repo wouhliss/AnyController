@@ -70,11 +70,11 @@ If a game doesn't react to the new controller, give it another user than the Dua
 
 ## Bluetooth
 
-There is no pairing menu. While the PS5 is awake, AnyController looks for controllers in pairing mode every 13 seconds or so and connects the ones it finds, usually within half a minute. It ignores them in rest mode.
+There is no pairing menu. While the PS5 is awake, AnyController looks for controllers in pairing mode every 13 seconds or so, and after three minutes without any every 30, and connects the ones it finds. It ignores them in rest mode.
 
 - **Several controllers:** pair them one after another, each within a minute of the last. Later on, put down the Bluetooth controllers already connected for 10 seconds first: searching slows them down, so it isn't done while someone is playing.
 - **Any controller in pairing mode nearby is picked up**, including one you meant to pair with something else.
-- **Pairings are kept**, also when the payload stops or is sent again. Press a button on a paired controller to connect it. After 10 minutes off it can take a few presses. If it still does not connect, or was paired with another console since, pair it again.
+- **Pairings are kept**, also when the payload stops or is sent again. Press a button on a paired controller to connect it. It is noticed within about 4 seconds. After 10 minutes off it can take a few presses. If it still does not connect, or was paired with another console since, pair it again.
 - **Switching a controller off:** it is switched off when the payload stops and when the PS5 goes to rest mode. "Turn off" in the PS5 menu does the same. On a Switch Pro Controller you can also press the sync button once.
 - **Stopping the payload** (from Payload Manager, for example) switches the controllers off and shows "AnyController stopped". Sending it again replaces the running copy and only shows the start message.
 - **Turning Bluetooth off:** create an empty file `/data/anycontroller/no_bluetooth` and send the payload again. USB controllers keep working.
@@ -102,11 +102,11 @@ Joy-Con 2 and the Switch 2 Pro Controller connect over Bluetooth only; a cable j
 
 A DualSense is paired and connected as usual, by cable or from the PS5's settings, also while AnyController runs. Both use the same Bluetooth chip, so:
 
-- If AnyController catches a DualSense's first call, the DualSense connects at its next one, within about 30 seconds.
-- If other Bluetooth controllers are connected at that moment, they pause until the DualSense is there, for up to 25 seconds. A message says so.
+- **Usually it connects by itself**, within 7 seconds or so.
+- **If Bluetooth controllers are connected through AnyController**, or a Switch Pro Controller was just switched off, press the DualSense's PS button once more when a message asks for it. AnyController takes the first call, so that it can pause the other controllers for the second one: a few seconds, 20 at most.
 - Up to version 0.5.1-beta.3, AnyController could leave the PS5 unable to hear any DualSense that connected later, even by cable and even after it was stopped. If that happened, turn the console off completely (not rest mode) and on again.
 
-**None of this has been confirmed on a console yet.**
+A DualSense was seen connecting while version 0.5.1-beta.4 ran, with no other Bluetooth controller connected. **The rest has not been confirmed on a console yet.**
 
 If you'd rather have AnyController handle a DualSense, hold Create + PS until it blinks fast. It then works like any other controller here, without rumble, adaptive triggers, motion and touch gestures. Pair it by cable to give it back to the PS5.
 
@@ -118,7 +118,7 @@ Versions with a suffix, such as `0.5.1-beta.1`, show numbered `[debug …]` mess
 
 The DualSense shares the Bluetooth chip with these controllers. In AnyPad PS5 and projects based on it, a DualSense that switches off can stay blinking blue until the console restarts: the payload reads the "disconnected" event meant for the PS5, which then believes the DualSense is still there.
 
-This fork leaves those events to the PS5 except while it is searching, connecting a controller, or waiting for one that was switched off in the last 10 minutes. It also lets go of them when the PS5 announces a disconnection. **This has not been confirmed on a console yet.** Until it is, the safe setting is **Settings → System → Power Saving → Set Time Until Controllers Turn Off → Don't Turn Off**.
+This fork leaves those events to the PS5 most of the time: while it searches or waits for a controller, it listens for up to a third of it, and it stops when the PS5 announces a disconnection. **This has not been confirmed on a console yet.** Until it is, the safe setting is **Settings → System → Power Saving → Set Time Until Controllers Turn Off → Don't Turn Off**.
 
 ## Button mapping
 

@@ -985,6 +985,10 @@ void link_ready(host_t *h, link_t *l)
 {
     l->ready = 1;
     l->ssp_stage = 0;
+    {
+        db_rec *d = db_find(h, link_id_addr(l));
+        if (d) d->seen = 1;
+    }
     if (memcmp(h->last_call, l->addr, 6) == 0) {    /* the call worked: no extra tries left */
         h->repage_left = 0;
         h->repage_at = 0;
@@ -1406,40 +1410,207 @@ static void stop_inquiry(host_t *h)
     h->inquiring = 0;
 }
 
-/* ---- controllers of the system's (AnyController) ---------------------------------
+/* ---- the door: who gets the calls (AnyController) --------------------------------
  *
- * A DualSense uses this same controller of the chip, where each event and each
- * packet of data goes to whoever asked first. What matters most is in hci_usb.c:
- * no read of ours is ever cancelled. Beyond that:
- *   - nothing is read when nothing of ours is searched for, waited for or
- *     connected;
- *   - a call to the system that was read here is lost, but the DualSense calls
- *     again by itself after some 20 s: the events are left to the system then;
- *   - a link that is being set up loses its data to our reads while pads of ours
- *     are connected: those pause until the PS5's log says that it has the
- *     controller, or the time for its next attempt is over;
- *   - while the PS5 itself searches, which only its pairing screen does, nothing
- *     is searched for here, and its search is never cancelled. */
+ * A DualSense uses this same controller of the chip as our pads. Each event and
+ * each packet of data goes to whoever asked first, and both sides answer whoever
+ * calls: the system takes a Switch Pro Controller's call just as well. A link
+ * that is set up by both comes to nothing, and an end that the system does not
+ * hear of locks that DualSense out until the console restarts.
+ *
+ * Nobody can call while page scan is off. So it is a door that is open for one
+ * side at a time:
+ *   DOOR_SYSTEM  the system's own setting; nothing is read here;
+ *   DOOR_OURS    open for a moment (T_LISTEN), with all our reads pending: every
+ *                call comes here. A pad of ours is taken; anyone else is turned
+ *                down, and calls again while we stand aside;
+ *   DOOR_SHUT    no calls. Nothing is read, or only for ourselves.
+ * After DOOR_SYSTEM nothing is read for T_QUIET, so that a connection that has
+ * begun is the system's to the end.
+ *
+ * With pads of ours connected, or Classic ones awaited, it is DOOR_OURS now and
+ * then and else shut. Data can only be left to the system by not reading it,
+ * which our pads have to pause for, so a DualSense may not come unannounced. If
+ * only LE pads are awaited, which do not come through the door, it is mostly
+ * DOOR_SYSTEM. If nothing is, all of the time, but for searches.
+ *
+ * And no read is ever cancelled: see hci_usb.c. */
 
 static int yielding(const host_t *h, long now) { return now < h->yield_until; }
 
+/* Asks host_poll() to leave everything to the system for a while. Returns 0 if
+ * that cannot be now, because a pad is being linked. */
 static int stand_aside(host_t *h, long ms, host_system_news why)
 {
-    long now = now_ms();
     int i;
 
-    if (!h->hci.ops->yield || h->dead) return 0;
+    if (!h->hci.ops->yield || h->dead || h->aside_due) return 0;
     for (i = 0; i < HOST_MAX_PADS; i++)
-        if (h->links[i].used && (!h->links[i].ready || h->links[i].off_at)) return 0;   /* not while linking one */
+        if (h->links[i].used && (!h->links[i].ready || h->links[i].off_at)) return 0;
+    h->aside_due = 1;
+    h->aside_ms = ms;
+    h->aside_why = why;
+    return 1;
+}
+
+/* A command that only matters here, asked again quickly if its reply is lost. */
+static int ask(host_t *h, unsigned op, const void *p, int plen)
+{
+    int i;
+
+    if (!reads_full(h)) return 0;
+    for (i = 0; i < 4 && !h->dead; i++) {
+        long deadline = now_ms() + 50;
+        h->cc_op = 0;
+        if (!send_cmd(h, op, p, plen)) return 0;
+        while (h->cc_op != op && now_ms() < deadline) pump(h, 2);
+        if (h->cc_op == op) return h->cc_len > 5 && h->cc[5] == 0;
+    }
+    return 0;
+}
+
+static void page_scan_activity(host_t *h, int ours)
+{
+    unsigned iv = ours ? PS_OURS_INTERVAL : h->ps_orig_iv, win = ours ? PS_OURS_WINDOW : h->ps_orig_win;
+    unsigned char p[4];
+
+    if (h->ps_ours == ours) return;
+    put16(p, iv);
+    put16(p + 2, win);
+    if (ask(h, OP_WRITE_PAGE_SCAN_ACT, p, 4)) h->ps_ours = ours;
+}
+
+/* To be called from host_poll() only: it waits for replies. */
+static void door(host_t *h, int to)
+{
+    unsigned char on = (unsigned char)(h->scan_orig | 0x02), off = (unsigned char)(h->scan_orig & ~0x02);
+
+    if (to == (int)h->door) return;
+    if (to == DOOR_SHUT && h->door == DOOR_SYSTEM) {
+        /* Nothing may be read now, so the reply is left to the system. */
+        h->hci.ops->cmd(h->hci.ctx, OP_WRITE_SCAN_ENABLE, &off, 1);
+        pump(h, 6);
+        h->hci.ops->cmd(h->hci.ctx, OP_WRITE_SCAN_ENABLE, &off, 1);
+        h->quiet_until = now_ms() + T_QUIET;
+    } else if (to == DOOR_SHUT) {
+        ask(h, OP_WRITE_SCAN_ENABLE, &off, 1);
+    } else if (to == DOOR_OURS) {
+        page_scan_activity(h, 1);
+        ask(h, OP_WRITE_SCAN_ENABLE, &on, 1);
+    } else {
+        /* Someone may be calling already, so first nothing is read any more, and
+         * then the door is opened. Twice: the chip drops a command that comes
+         * while it works on another. */
+        long end;
+        page_scan_activity(h, 0);
+        reads_for(h, 0);
+        for (end = now_ms() + 120; !h->dead && now_ms() < end && h->hci.ops->event_pending &&
+             h->hci.ops->event_pending(h->hci.ctx) > 0;) pump(h, 2);
+        h->full_reads_until = now_ms();
+        h->hci.ops->cmd(h->hci.ctx, OP_WRITE_SCAN_ENABLE, &on, 1);
+        pump(h, 6);
+        h->hci.ops->cmd(h->hci.ctx, OP_WRITE_SCAN_ENABLE, &on, 1);
+    }
+    h->door = to;
+}
+
+static host_t *g_host;
+
+void host_emergency(void)
+{
+    host_t *h = g_host;
+    unsigned char on;
+
+    if (!h || h->dead || h->door == DOOR_SYSTEM) return;
+    on = (unsigned char)(h->scan_orig | 0x02);
+    h->hci.ops->cmd(h->hci.ctx, OP_WRITE_SCAN_ENABLE, &on, 1);
+}
+
+static void hold_data(host_t *h, long until);
+
+static void go_aside(host_t *h)
+{
+    long now, ms = h->aside_ms;
+
+    h->aside_due = 0;
+    if (h->acl_since && h->aside_why != SYSTEM_LEAVING) {
+        ms = T_ASIDE_PLAYING;
+        hold_data(h, now_ms() + ms);
+        if (h->hci.ops->acl_reads) h->hci.ops->acl_reads(h->hci.ctx, 0);
+    }
     stop_inquiry(h);
     le_scan_stop(h);
-    h->pair_until = now;
-    h->repage_at = h->defer_at = 0;
+    h->pair_until = h->search_at = h->repage_at = h->defer_at = 0;
+    h->le_listen = 0;
+    h->listen_at = h->share_at = 0;
+    if (h->door != DOOR_SYSTEM && h->aside_why != SYSTEM_LEAVING) door(h, DOOR_SYSTEM);
+    now = now_ms();
+    h->full_reads_until = now;
     reads_for(h, 0);
-    if (h->yield_until < now + ms) h->yield_until = now + ms;
-    h->hci.ops->yield(h->hci.ctx, (int)(h->yield_until - now));
-    if (h->ev.on_system) h->ev.on_system(h->ev.ud, why);
-    return 1;
+    h->yield_until = now + ms;
+    h->hci.ops->yield(h->hci.ctx, (int)ms);
+    if (h->ev.on_system) h->ev.on_system(h->ev.ud, h->aside_why);
+}
+
+/* Whether pads of ours are awaited that call (Classic), or that advertise (LE). */
+static void awaited(const host_t *h, long now, int *classic, int *le)
+{
+    int i, j;
+
+    *classic = *le = 0;
+    for (i = 0; i < h->ndb; i++) {
+        const db_rec *d = &h->db[i];
+        long away = now - h->away_since;
+        int linked = 0;
+        for (j = 0; j < HOST_MAX_PADS; j++)
+            linked |= h->links[j].used && memcmp(link_id_addr(&h->links[j]), d->addr, 6) == 0;
+        if (linked || !h->away_since) continue;
+        if (d->le) *le |= away < (ns2_known(d) ? T_AWAY_LE_SLOW : T_AWAY_LE);
+        else *classic |= d->seen ? away < T_AWAY_CLASSIC : now - h->opened_at < T_START_CLASSIC;
+    }
+}
+
+/* Opens and shuts the door, while nothing else goes on. */
+static void mind_the_door(host_t *h, long now)
+{
+    int i, used = 0, classic, le;
+
+    for (i = 0; i < HOST_MAX_PADS; i++) used |= h->links[i].used;
+    awaited(h, now, &classic, &le);
+
+    if (!used && !classic && !le) {                     /* the system's, all of the time */
+        h->le_listen = 0;
+        door(h, DOOR_SYSTEM);
+        return;
+    }
+    if (h->listen_end) {                                /* listening */
+        if (now < h->listen_end) return;
+        h->listen_end = 0;
+        h->le_listen = 0;
+        le_scan_stop(h);
+        door(h, DOOR_SHUT);
+        h->listen_at = now + T_LISTEN_EVERY - T_LISTEN;
+        h->share_at = 0;
+        h->full_reads_until = now_ms() + 20;
+        return;
+    }
+    if (used || classic) {
+        door(h, DOOR_SHUT);
+        if (now < h->listen_at || now < h->quiet_until) return;
+        door(h, DOOR_OURS);
+        h->le_listen = le;
+        h->listen_end = now_ms() + T_LISTEN;
+        return;
+    }
+    if (!h->share_at) {
+        door(h, DOOR_SYSTEM);
+        h->share_at = now_ms();
+    } else if (now - h->share_at >= T_SHARE_SYSTEM) {
+        door(h, DOOR_SHUT);
+        if (now_ms() < h->quiet_until) return;
+        h->le_listen = 1;
+        h->listen_end = now_ms() + T_SHARE_LISTEN;
+    }
 }
 
 static void system_pairs(host_t *h, const char *how)
@@ -1453,7 +1624,6 @@ static void hold_data(host_t *h, long until)
 {
     int i;
 
-    h->acl_hold_at = 0;
     h->acl_hold_until = until;
     for (i = 0; i < HOST_MAX_PADS; i++) {       /* nothing stays pressed meanwhile */
         link_t *l = &h->links[i];
@@ -1485,7 +1655,7 @@ static void system_data(host_t *h, unsigned handle, long now)
     h->sys_link[k].since = h->sys_link[k].seen = now;
     log_show("data of the PS5's own link %#05x came here", handle);
     if (now < h->acl_since + T_ACL_SETTLED || now < h->acl_hold_until + T_ACL_SETTLED) return;     /* no new one */
-    if (stand_aside(h, T_LINK_HOLD, SYSTEM_LINK)) hold_data(h, now + T_LINK_HOLD);
+    stand_aside(h, T_ASIDE_PLAYING, SYSTEM_LINK);
 }
 
 void host_system_has_pad(host_t *h)
@@ -1493,8 +1663,12 @@ void host_system_has_pad(host_t *h)
     long until = now_ms() + T_ACL_ADDED;
 
     log_show("the PS5 has a new controller");
-    h->acl_hold_at = 0;
     if (h->acl_hold_until > until) h->acl_hold_until = until;
+    /* Its link is up: ours may be looked for again soon. */
+    if (h->yield_until > now_ms() + T_ASIDE_DONE) {
+        h->yield_until = now_ms() + T_ASIDE_DONE;
+        h->hci.ops->yield(h->hci.ctx, T_ASIDE_DONE);
+    }
 }
 
 void host_system_leaves_pad(host_t *h)
@@ -1515,14 +1689,10 @@ static int data_reads(host_t *h, long now)
         linking |= l->used && !l->ready;
     }
     if (!used) {
-        h->acl_since = h->acl_hold_at = 0;
+        h->acl_since = 0;
         return 0;
     }
     if (!h->acl_since) h->acl_since = now;
-    if (h->acl_hold_at && now >= h->acl_hold_at) {
-        log_show("the DualSense should call again now: our controllers pause");
-        hold_data(h, now + T_CALL_HOLD);
-    }
     if (now < h->acl_hold_until) return 0;
     for (i = 0; i < 4; i++)
         shared |= h->sys_link[i].seen && now - h->sys_link[i].seen < T_ACL_KNOWN &&
@@ -1672,8 +1842,7 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
                 /* Somebody that is not a paired pad is paging this controller:
                  * usually a DualSense reconnecting to the console, which uses
                  * this controller for that. It is the system's to answer, so it
-                 * is left alone (turning it down left the DualSense blinking);
-                 * only noted, once in a while. */
+                 * is only noted, once in a while. */
                 static unsigned char last[6];
                 static long last_at;
                 if (memcmp(last, ev + 2, 6) != 0 || now_ms() - last_at > 30000) {
@@ -1682,14 +1851,13 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
                     log_line("incoming connection from %s (class %02x%02x%02x): not ours, left to the system",
                              addr_str(ev + 2), ev[10], ev[9], ev[8]);
                 }
-                /* This event came to us, so the system never saw the call:
-                 * stand aside for a while, for the system to get the pad's
-                 * next attempt (about 22 s later). Not while one of our pads
-                 * is being linked; once the pause ends, the next call starts another. */
-                if (!yielding(h, now_ms()) && stand_aside(h, T_YIELD, SYSTEM_CALL_LEFT)) {
-                    if (h->acl_since) h->acl_hold_at = now_ms() + T_CALL_AGAIN;
-                    log_show("%s calls the PS5, not us: standing aside for %d s", addr_str(ev + 2), T_YIELD / 1000);
-                }
+                /* Turned down, it knows at once; unanswered, it would wait for
+                 * some 20 s. Its next call is for the system. */
+                memcpy(p, ev + 2, 6);
+                p[6] = 0x0D;                /* limited resources: for now, that is */
+                send_cmd(h, OP_REJECT_CONNECTION, p, 7);
+                if (stand_aside(h, T_YIELD, SYSTEM_CALL_LEFT))
+                    log_show("%s calls the PS5, not us: told to call again", addr_str(ev + 2));
                 break;
             }
             if (!r || r->le) break;                                 /* not ours */
@@ -1721,6 +1889,18 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
         break;
 
     case 0x03:  /* Connection Complete: status, handle, addr, type, enc */
+        if (len >= 13 && ev[2] == 0 && !link_by_addr(h, ev + 5)) {
+            /* The system took that call, and will not hear that the link is up.
+             * Ended, the controller calls again. */
+            put16(p, le16(ev + 3) & 0x0FFF);
+            p[2] = 0x13;
+            send_cmd(h, OP_DISCONNECT, p, 3);
+            h->own_gone_at[h->own_gone_next & 3] = now_ms();
+            h->own_gone[h->own_gone_next++ & 3] = (le16(ev + 3) & 0x0FFF) + 1;
+            stand_aside(h, T_YIELD, SYSTEM_CALL_LEFT);
+            log_show("%s: its link to the PS5 came here, ended", addr_str(ev + 5));
+            break;
+        }
         if (len < 13 || !(l = link_by_addr(h, ev + 5)) || l->connected) break;
         if (ev[2] != 0) {
             log_line("%s: connection failed (status %#04x)", pad_label(l), ev[2]);
@@ -2186,7 +2366,7 @@ static int reads_full(host_t *h)
     h->full_reads_until = now_ms() + T_FULL_READS;
     reads_for(h, HOST_EV_READS);
     for (i = 0; i < 8 && !h->dead; i++) {
-        long deadline = now_ms() + 40;
+        long deadline = now_ms() + 15;     /* the first one is often the system's */
 
         h->cc_op = 0;
         if (!h->hci.ops->cmd(h->hci.ctx, OP_READ_BUFFER_SIZE, NULL, 0)) break;
@@ -2214,86 +2394,6 @@ static void start_inquiry(host_t *h)
     }
 }
 
-/* The system can leave the controller listening for calls nearly all the
- * time: page scan of 334 slots every 668, interlaced (two windows back to
- * back), so the radio has almost no time left for anything else. Then a
- * search hears almost nothing and a call to a pad gets no answer. In the logs
- * of 46 runs (every version, 0.5.25 to 0.6.15): 0.34 devices heard per search
- * round and 16 calls with no answer in that mode, against 0.98 and none with
- * the system's other value (18 slots every 2160). What decided a good or a bad
- * run was this, not the version. While pairing, it is set to a light value
- * (18 slots every 1.28 s, the most the specification allows for R1, so a
- * DualSense still reconnects at once), and the system's value is put back
- * when pairing ends. */
-/* The heavy page scan was seen on the MediaTek chip. On a Marvell/NXP one
- * the system's setting is left alone, as programs that work on it do. */
-static int chip_is_marvell(const host_t *h)
-{
-    return h->hci.ops->chip_vendor && h->hci.ops->chip_vendor(h->hci.ctx) == 0x1286;
-}
-
-static void page_scan_for_pairing(host_t *h)
-{
-    static const unsigned char light[4] = {
-        PS_PAIR_INTERVAL & 0xFF, PS_PAIR_INTERVAL >> 8, PS_PAIR_WINDOW & 0xFF, PS_PAIR_WINDOW >> 8,
-    };
-    unsigned iv, win;
-
-    if (chip_is_marvell(h)) return;
-    if (!hci_sync(h, OP_READ_PAGE_SCAN_ACT, NULL, 0) || h->cc_len < 10) return;
-    iv = le16(h->cc + 6);
-    win = le16(h->cc + 8);
-    if (win * 8 <= iv) return;          /* light already: the radio is free enough */
-    if (!h->ps_saved) {
-        h->ps_saved = 1;
-        h->ps_orig_iv = iv;
-        h->ps_orig_win = win;
-    }
-    if (!hci_sync(h, OP_WRITE_PAGE_SCAN_ACT, light, 4)) return;
-    h->ps_restore_tries = 0;
-    h->ps_restore_at = 0;
-    h->ps_set_iv = PS_PAIR_INTERVAL;
-    h->ps_set_win = PS_PAIR_WINDOW;
-    if (!h->ps_lightened++)
-        log_line("radio: the system listens for calls %u slots of every %u; lightened to %u of %u",
-                 win, iv, PS_PAIR_WINDOW, PS_PAIR_INTERVAL);
-}
-
-/* Puts back the system's page scan, unless the system changed it meanwhile. */
-static void page_scan_restore(host_t *h)
-{
-    unsigned char p[4];
-
-    if (!h->ps_saved || now_ms() < h->ps_restore_at) return;
-    /* Kept as pending until done: a reply lost on the way is tried again. */
-    if (!hci_sync(h, OP_READ_PAGE_SCAN_ACT, NULL, 0) || h->cc_len < 10) {
-        if (++h->ps_restore_tries >= 5) {
-            log_line("radio: the system's page scan could not be read back; left as is");
-            h->ps_saved = 0;
-        }
-        h->ps_restore_at = now_ms() + T_PS_CHECK;
-        return;
-    }
-    if (le16(h->cc + 6) != h->ps_set_iv || le16(h->cc + 8) != h->ps_set_win) {
-        log_line("radio: page scan changed by the system meanwhile, left as is");
-        h->ps_saved = 0;
-        return;
-    }
-    p[0] = (unsigned char)h->ps_orig_iv;
-    p[1] = (unsigned char)(h->ps_orig_iv >> 8);
-    p[2] = (unsigned char)h->ps_orig_win;
-    p[3] = (unsigned char)(h->ps_orig_win >> 8);
-    if (hci_sync(h, OP_WRITE_PAGE_SCAN_ACT, p, 4)) {
-        log_line("radio: the system's page scan put back (%u of %u)", h->ps_orig_win, h->ps_orig_iv);
-        h->ps_saved = 0;
-    } else if (++h->ps_restore_tries >= 5) {
-        log_line("radio: the system's page scan could not be put back; left light");
-        h->ps_saved = 0;
-    } else {
-        h->ps_restore_at = now_ms() + T_PS_CHECK;
-    }
-}
-
 /* Pairing in progress: a search window open, a call to repeat, or a pad
  * being linked. */
 static int pairing_busy(const host_t *h, long now)
@@ -2312,13 +2412,9 @@ static int reads_wanted(host_t *h, long now)
 {
     int i;
 
-    if (pairing_busy(h, now) || now < h->full_reads_until || h->inquiring || h->le_scanning) return 1;
+    if (pairing_busy(h, now) || now < h->full_reads_until || h->inquiring || h->le_scanning || h->listen_end) return 1;
     for (i = 0; i < HOST_MAX_PADS; i++)
         if (h->links[i].used && (!h->links[i].ready || h->links[i].disconnecting || h->links[i].off_at)) return 1;
-    if (h->away_since && now - h->away_since < T_AWAY_CLASSIC) {
-        for (i = 0; i < h->ndb; i++)
-            if (!link_by_addr(h, h->db[i].addr)) return 1;          /* a paired pad may call */
-    }
     return 0;
 }
 
@@ -2326,20 +2422,20 @@ int host_search(host_t *h, int ms)
 {
     long now = now_ms();
 
-    if (h->dead || pairing_busy(h, now) || yielding(h, now)) return 0;
+    if (h->dead || pairing_busy(h, now) || yielding(h, now) || h->aside_due || h->search_at || h->listen_end) return 0;
     h->collision_blocked = 0;
     h->turned_down = 0;
     h->fresh_left = FRESH_LINK_TRIES;
     h->reject_pending = 0;
-    h->pair_until = now + ms;
-    h->search_started = now;
+    h->search_ms = ms;
+    h->search_at = now;         /* or as soon as the door has been shut for long enough */
     return 1;
 }
 
 void host_poll(host_t *h, int timeout_ms)
 {
     long now;
-    int i, linking = 0;
+    int i, linking = 0, busy = 0;
 
     if (!h) return;                     /* no Bluetooth: nothing to do */
 
@@ -2351,19 +2447,6 @@ void host_poll(host_t *h, int timeout_ms)
         if (reads_wanted(h, now)) reads_full(h);
         else reads_for(h, 0);
         if (h->hci.ops->acl_reads) h->hci.ops->acl_reads(h->hci.ctx, data_reads(h, now));
-        now = now_ms();
-    }
-    /* The radio is kept light while pads of ours are connected or may come,
-     * rather than changed back and forth around each search: with the system's
-     * heavy page scan a connected pad gets few slots, and lags. The rest of the
-     * time the system has its own setting. First of all, so that what follows
-     * sees any event its replies brought. */
-    if (!h->dead && !yielding(h, now) && now >= h->ps_check_at) {
-        int light = now - h->opened_at < T_AWAY_CLASSIC || (h->away_since && now - h->away_since < T_AWAY_CLASSIC);
-        for (i = 0; i < HOST_MAX_PADS; i++) light |= h->links[i].used;
-        h->ps_check_at = now + (light && pairing_busy(h, now) ? T_PS_CHECK : T_PS_CHECK_IDLE);
-        if (light) page_scan_for_pairing(h);
-        else page_scan_restore(h);
         now = now_ms();
     }
     for (i = 0; i < HOST_MAX_PADS; i++) {
@@ -2427,6 +2510,30 @@ void host_poll(host_t *h, int timeout_ms)
         for (i = 0; i < HOST_MAX_PADS; i++)
             if (h->links[i].used && h->links[i].pairing && !h->links[i].ready &&
                 !h->links[i].le) linking = 1;
+    }
+    if (h->aside_due) {
+        go_aside(h);
+        return;
+    }
+    for (i = 0; i < HOST_MAX_PADS; i++)
+        busy |= h->links[i].used && (!h->links[i].ready || h->links[i].disconnecting || h->links[i].off_at);
+    if (busy && h->door == DOOR_OURS) {         /* one at a time */
+        h->listen_end = 0;
+        h->le_listen = 0;
+        door(h, DOOR_SHUT);
+    } else if (!busy && !h->dead && !yielding(h, now)) {
+        if (h->search_at) {
+            if (h->door != DOOR_SHUT) door(h, DOOR_SHUT);
+            now = now_ms();
+            if (now >= h->quiet_until) {
+                h->search_at = 0;
+                h->search_started = now;
+                h->pair_until = now + h->search_ms;
+            }
+        } else if (now >= h->pair_until && !h->repage_at && !h->defer_at && !h->inquiring) {
+            mind_the_door(h, now);
+        }
+        now = now_ms();
     }
     if (now < h->pair_until && !h->inquiring && !linking && !h->repage_at) start_inquiry(h);
     if (h->inquiring && (now >= h->pair_until || linking)) stop_inquiry(h);
@@ -2512,9 +2619,6 @@ static int setup(host_t *h)
      * to the system, and could keep a DualSense from reconnecting. */
     static const unsigned char mask[8] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x3F };
     static const unsigned char one[1] = { 1 };
-    unsigned char scan[1];
-
-    h->scan_orig = h->scan_set = -1;
     h->reads_now = 0;
     if (h->hci.ops->event_len) h->hci.ops->event_len(h->hci.ctx, HCI_PKT_MAX);
     if (!hci_sync(h, OP_READ_BUFFER_SIZE, NULL, 0) || h->cc_len < 13) return 0;
@@ -2529,12 +2633,22 @@ static int setup(host_t *h)
     }
     if (!hci_sync(h, OP_READ_SCAN_ENABLE, NULL, 0) || h->cc_len < 7) return 0;
     h->scan_orig = h->cc[6];
-    if (!(h->scan_orig & 0x02)) {
-        scan[0] = (unsigned char)(h->scan_orig | 0x02);
-        if (!hci_sync(h, OP_WRITE_SCAN_ENABLE, scan, 1)) return 0;
-        h->scan_set = scan[0];
-        log_line("controller: page scan turned on (was %#x)", h->scan_orig);
+    /* Off, or with our own timing, it was left so by a run that was cut off. */
+    h->scan_orig |= 0x02;
+    h->ps_orig_iv = PS_SYS_INTERVAL;
+    h->ps_orig_win = PS_SYS_WINDOW;
+    if (hci_sync(h, OP_READ_PAGE_SCAN_ACT, NULL, 0) && h->cc_len >= 10 && le16(h->cc + 8) * 8 > le16(h->cc + 6)) {
+        h->ps_orig_iv = le16(h->cc + 6);
+        h->ps_orig_win = le16(h->cc + 8);
     }
+    /* Interlaced: a call is heard within one interval instead of up to 1.28 s. */
+    h->ps_type_orig = -1;
+    if (hci_sync(h, OP_READ_PAGE_SCAN_TYPE, NULL, 0) && h->cc_len >= 7 && h->cc[6] != 1) {
+        h->ps_type_orig = h->cc[6];
+        if (!hci_sync(h, OP_WRITE_PAGE_SCAN_TYPE, one, 1)) h->ps_type_orig = -1;
+    }
+    h->door = DOOR_SYSTEM;
+    h->ps_ours = 0;
 
     if (hci_sync(h, OP_READ_BD_ADDR, NULL, 0) && h->cc_len >= 12) memcpy(h->bdaddr, h->cc + 6, 6);
     log_line("controller address %s", addr_str(h->bdaddr));
@@ -2545,18 +2659,12 @@ static int setup(host_t *h)
 /* Puts back what setup() changed and nobody has changed since. */
 static void restore(host_t *h)
 {
-    unsigned char scan[1];
+    unsigned char type = (unsigned char)h->ps_type_orig;
 
-    if (!yielding(h, now_ms())) page_scan_restore(h);
     le_shutdown(h);
-    if (h->scan_set < 0) return;
-    if (hci_sync(h, OP_READ_SCAN_ENABLE, NULL, 0) && h->cc_len >= 7 && h->cc[6] == h->scan_set) {
-        scan[0] = (unsigned char)h->scan_orig;
-        hci_sync(h, OP_WRITE_SCAN_ENABLE, scan, 1);
-        log_line("controller: page scan put back to %#x", h->scan_orig);
-    } else {
-        log_line("controller: page scan changed by someone else, left as is");
-    }
+    if (h->ps_type_orig >= 0) ask(h, OP_WRITE_PAGE_SCAN_TYPE, &type, 1);
+    door(h, DOOR_SYSTEM);
+    log_line("radio: calls are the system's again");
 }
 
 host_t *host_open(hci_t hci, const char *db_path, const host_events *ev)
@@ -2590,6 +2698,7 @@ host_t *host_open(hci_t hci, const char *db_path, const host_events *ev)
      * a search that is not running is harmless. */
     send_cmd(h, OP_INQUIRY_CANCEL, NULL, 0);
     h->inq_ours_until = now_ms() + T_INQ_STRAY;
+    g_host = h;
     return h;
 }
 
@@ -2640,6 +2749,7 @@ void host_close(host_t *h)
     }
     if (!h->dead) stop_inquiry(h);      /* leave no search running */
     if (!h->dead) restore(h);
+    g_host = NULL;
     if (h->hci.ops->close) h->hci.ops->close(h->hci.ctx);
     free(h);
 }

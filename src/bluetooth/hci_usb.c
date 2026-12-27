@@ -96,7 +96,6 @@ typedef struct {
     unsigned drain_seen;            /* ... when the last drain command was sent */
     long t_drain;
     int drain_tries;
-    int vendor;                     /* USB vendor id of the chip, 0: not known */
 } usb_ctx;
 
 static usb_ctx g_ctx;
@@ -398,6 +397,13 @@ static void op_acl_reads(void *ctx, int n)
     keep_reads_pending(c);
 }
 
+static int op_event_pending(void *ctx)
+{
+    usb_ctx *c = ctx;
+
+    return pending(c, 0, c->n_event);
+}
+
 static int op_acl_pending(void *ctx)
 {
     usb_ctx *c = ctx;
@@ -413,6 +419,10 @@ static void op_yield(void *ctx, int ms)
     usb_ctx *c = ctx;
 
     c->yield_until = now_ms() + ms;
+    /* The reply to the last command first: the chip takes one at a time. */
+    c->t_drain = now_ms();
+    c->drain_seen = c->ev_done;
+    c->drain_tries = 1;
     log_line("usb: event reads left to the system for %d ms", ms);
 }
 
@@ -491,11 +501,10 @@ static void default_endpoints(usb_ctx *c)
     c->ev_read_len = MPS_EVENTS_DEFAULT;
 }
 
-static int op_chip_vendor(void *ctx) { return ((usb_ctx *)ctx)->vendor; }
 
 static const hci_ops k_usb_ops = {
     op_cmd, op_acl_send, op_pump, op_next_event, op_next_acl, op_close, op_yield, op_missing_reads,
-    op_event_reads, op_acl_reads, op_acl_pending, op_event_len, op_chip_vendor,
+    op_event_reads, op_acl_reads, op_acl_pending, op_event_pending, op_event_len,
 };
 
 /* Opens one device node and reads its device descriptor. */
@@ -510,7 +519,6 @@ static int open_node(usb_ctx *c, const char *path, int log_failure)
         return 0;
     }
     if (ioctl(c->fd, USB_GET_DEVICE_DESC, &dd) == 0) {
-        c->vendor = UGETW(dd.idVendor);
         log_line("usb: %s is %04x:%04x", path, UGETW(dd.idVendor), UGETW(dd.idProduct));
     }
     return 1;
@@ -532,7 +540,6 @@ int hci_usb_open(hci_t *out)
         if (choose_endpoints(c) > 0) break;
         close(c->fd);
         c->fd = -1;
-        c->vendor = 0;
     }
     if (c->fd < 0) {
         if (!open_node(c, k_nodes[0], 1)) return 0;

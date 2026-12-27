@@ -59,6 +59,10 @@ int  host_search(host_t *h, int ms);
 void host_system_has_pad(host_t *h);
 void host_system_leaves_pad(host_t *h);
 
+/* AnyController: the process is about to end without host_close(), from a signal
+ * handler maybe: the system gets its calls back. */
+void host_emergency(void);
+
 /* AnyController: switches the pad in `slot` off and ends its link. It stays
  * paired: switched on again, it reconnects. */
 void host_power_off(host_t *h, int slot);

@@ -43,9 +43,10 @@
  * so it runs in short bursts: longer ones for a while after starting or losing
  * a pad, when someone is likely to be pairing. */
 #define SEARCH_KEEN_MS       180000
-#define SEARCH_KEEN_BURST    5200
+#define SEARCH_KEEN_BURST    2600
 #define SEARCH_BURST         2600
-#define SEARCH_EVERY_MS      13000
+#define SEARCH_KEEN_EVERY_MS 13000
+#define SEARCH_EVERY_MS      30000
 /* With pads connected, it goes on for a minute after the last one, for the
  * others of a group. After that only once they have all been put down, and not
  * for ever: a game in progress is never disturbed. */
@@ -452,15 +453,28 @@ static void on_idle(void *ud)
         hooks.idle();
 }
 
+/* A DualSense called and AnyController took the call. If the PS5 does not have it
+ * soon, it has given up. */
+#define CALL_AGAIN_MS  2500
+static long called_ms;
+
+static void ask_to_call_again(long now)
+{
+    if (!called_ms || now - called_ms < CALL_AGAIN_MS)
+        return;
+    called_ms = 0;
+    hooks.notify("Press the PS button on the DualSense once more: the PS5 is ready for it now");
+}
+
 static void on_system(void *ud, host_system_news what)
 {
     (void)ud;
     switch (what) {
     case SYSTEM_CALL_LEFT:
-        hooks.notify("A DualSense is calling the PS5. It connects within 30 seconds, no need to press anything");
+        called_ms = now_ms();       /* nothing to say if it connects at once */
         break;
     case SYSTEM_LINK:
-        hooks.notify("A DualSense is connecting: other Bluetooth controllers pause for up to 25 seconds");
+        hooks.notify("A DualSense is connecting: other Bluetooth controllers pause for up to 20 seconds");
         break;
     case SYSTEM_PAIRING:
         hooks.notify("The PS5 is searching for controllers: AnyController waits for a minute");
@@ -557,6 +571,7 @@ static void read_console_log(long now)
         } else if (was_ours(news.device)) {
             continue;
         } else if (news.event == CONSOLE_ADDED) {
+            called_ms = 0;
             host_system_has_pad(host);
         } else if (news.event == CONSOLE_LEAVING) {
             host_system_leaves_pad(host);
@@ -746,7 +761,7 @@ static void search(long now)
         return;
 
     if (host_search(host, !connected && now < keen_until_ms ? SEARCH_KEEN_BURST : SEARCH_BURST))
-        next_search_ms = now + (group ? GROUP_EVERY_MS : SEARCH_EVERY_MS);
+        next_search_ms = now + (group ? GROUP_EVERY_MS : now < keen_until_ms ? SEARCH_KEEN_EVERY_MS : SEARCH_EVERY_MS);
     else
         next_search_ms = now + 500;     /* busy with a pad, or standing aside */
 }
@@ -877,6 +892,7 @@ bool bt_poll(int wait_ms)
     search(now_ms());
     host_poll(host, wait_ms);
     read_console_log(now_ms());
+    ask_to_call_again(now_ms());
     follow_removed_pads(now_ms());
     show_players(now_ms());
 
@@ -886,6 +902,11 @@ bool bt_poll(int wait_ms)
         begin_open(OPEN_RETRY_MS);
     }
     return true;
+}
+
+void bt_emergency(void)
+{
+    host_emergency();
 }
 
 void bt_shutdown(void)

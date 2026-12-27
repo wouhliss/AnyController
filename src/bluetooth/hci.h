@@ -37,15 +37,14 @@ typedef struct hci_ops {
     /* AnyController, optional: the same for ACL reads. With none, the data of
      * the system's own links (the DualSense's input) all goes to the system. */
     void (*acl_reads)(void *ctx, int n);
-    /* AnyController: how many ACL reads are still pending, wanted or not. */
+    /* AnyController: how many reads of ACL, of events are still pending, wanted
+     * or not. */
     int  (*acl_pending)(void *ctx);
+    int  (*event_pending)(void *ctx);
     /* Optional: the length asked of each event read. One packet (the
      * default) splits a long event among whoever reads; a larger one ends on
      * the event's short last packet, so each read holds whole events. */
     void (*event_len)(void *ctx, int n);
-    /* Optional: the chip's USB vendor id (0x0E8D MediaTek, 0x1286
-     * Marvell/NXP), 0 if not known. NULL: not known. */
-    int  (*chip_vendor)(void *ctx);
 } hci_ops;
 
 typedef struct {

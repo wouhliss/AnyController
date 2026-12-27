@@ -37,4 +37,8 @@ void bt_wake(void);
  * stop_limit (util.h) if that is set. */
 void bt_shutdown(void);
 
+/* For a signal handler, when bt_shutdown() is not to come any more: gives the
+ * system back what it cannot do without. */
+void bt_emergency(void);
+
 #endif /* TRANSPORT_BLUETOOTH_H */

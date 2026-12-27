@@ -370,6 +370,7 @@ static void stop_timeout(int sig)
 {
     (void)sig;
     vpad_shutdown();
+    bt_emergency();
     say_stopped();
     _exit(0);
 }
@@ -411,6 +412,7 @@ static void on_crash(int sig)
 {
     signal(sig, SIG_DFL);
     vpad_shutdown();
+    bt_emergency();
     notice_last("AnyController crashed (signal %d). Send it again", sig);
     raise(sig);
 }

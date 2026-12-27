@@ -17,6 +17,8 @@
 #define OP_DISCONNECT           0x0406
 #define OP_ACCEPT_CONNECTION    0x0409
 #define OP_REJECT_CONNECTION    0x040A
+#define OP_READ_PAGE_SCAN_TYPE  0x0C46
+#define OP_WRITE_PAGE_SCAN_TYPE 0x0C47
 #define OP_LINK_KEY_REPLY       0x040B
 #define OP_LINK_KEY_NEG_REPLY   0x040C
 #define OP_PIN_CODE_REPLY       0x040D
@@ -75,9 +77,15 @@
 #define T_YIELD         45000   /* events left to the system after a call that is not ours: longer than two
                                  * of a DualSense's attempts, some 20 s apart, so its next one reaches the system */
 #define T_LEAVING        5000   /* ... and while the PS5 disconnects one of its controllers */
-#define T_CALL_AGAIN    15000   /* that next attempt comes 18 to 22 s after the first: our pads pause */
-#define T_CALL_HOLD     16000   /* ... from before to after it, for the system to get all of its data */
-#define T_LINK_HOLD     26000   /* the same after data of a new link came here: that attempt is lost */
+#define T_ASIDE_DONE     3000   /* standing aside ends this long after the PS5 has the controller */
+#define T_ASIDE_PLAYING 20000   /* ... or after this long, if pads of ours are connected: they pause */
+/* Who may call (see "the door" in host.c). */
+#define T_QUIET          2400   /* a connection to the system that has begun is set up by then */
+#define T_LISTEN          450   /* we listen for this long... */
+#define T_LISTEN_EVERY   2500   /* ... this often */
+#define T_SHARE_SYSTEM   1800   /* only LE pads are awaited: the system may be called for this long... */
+#define T_SHARE_LISTEN    700   /* ... and after T_QUIET we listen for them */
+#define T_START_CLASSIC 60000   /* Classic pads of an earlier session are awaited this long */
 #define T_ACL_ADDED      1500   /* the pause ends this long after the PS5 has the controller */
 #define T_ACL_SETTLED    3000   /* links seen this soon after our reads began were there before */
 #define T_ASIDE_PAIRING 60000   /* AnyController: ... and while a controller is paired with the system */
@@ -104,16 +112,16 @@
 #define SDP_Q_IDS          1    /* Device ID: vendor and product */
 #define SDP_Q_DESC         2    /* HID report descriptor, for the generic profile */
 #define SDP_RECORDS        8    /* service records looked at when asking in two steps */
-#define T_PROBE_IDLE   20000    /* nothing heard for this long: probe */
+#define T_PROBE_IDLE   60000    /* nothing heard for this long: probe */
 #define T_SSP_STALL      3000   /* pairing step answered but the next event never came: answer the next step anyway */
 #define REPAGE_TRIES        2   /* extra calls to a pad that did not answer the first one (page timeout) */
 #define T_REPAGE_WAIT     500   /* between a failed call and the next */
-#define PS_PAIR_INTERVAL 0x0800 /* page scan while pairing: every 1.28 s (R1)... */
-#define PS_PAIR_WINDOW   0x0012 /* ...for 11.25 ms, the system's own light window */
+#define PS_OURS_INTERVAL 0x0080 /* listening for calls ourselves: 11 ms every 80 */
+#define PS_OURS_WINDOW   0x0012
+#define PS_SYS_INTERVAL     668 /* the system's own setting, if it cannot be told any more */
+#define PS_SYS_WINDOW       334
 #define INQUIRY_LEN         8   /* in units of 1.28 s */
-#define T_PS_CHECK       3000   /* while pairing, how often the page scan is looked at again */
 #define HOST_EV_READS      24   /* event reads the USB transport keeps (all of them) */
-#define T_PS_CHECK_IDLE 120000  /* with pads connected and no pairing, how often the page scan is looked at */
 #define TURNDOWN_TRIES      3   /* calls of the pad itself turned down in one search, to call it instead */
 #define T_TURNDOWN_WAIT  2000   /* between turning its call down and calling it (0.6.19: 700 was too soon for the 8BitDo) */
 #define FRESH_LINK_TRIES    1   /* links dropped and made again in one search when the pad has no resources for a channel */
@@ -123,7 +131,7 @@
 #define T_OFF_AGAIN      100    /* ... a Switch 2 pad is told again this often: it does not always do it */
 #define T_RESTORE        250    /* AnyController: kept for the chip's settings when the payload stops */
 #define T_OFF_LOST      2000    /* ... and its Disconnection Complete this long to arrive */
-#define T_FULL_READS     500    /* AnyController: all event reads are kept this long after a command */
+#define T_FULL_READS     200    /* AnyController: all event reads are kept this long after a command */
 #define HOST_ACL_READS     20   /* while a pad of ours is set up */
 #define ACL_READS_STEADY    4   /* ... and once all of them are */
 #define T_SILENT_STREAM  800    /* AnyController: a pad that streams all the time went silent: is its link up? */
@@ -180,6 +188,7 @@ typedef struct {
     uint8_t le, addr_type;
     uint16_t ediv;
     uint8_t rand[8], irk[16], has_irk;
+    int seen;                   /* AnyController: connected since this run began; not stored */
 } db_rec;
 
 typedef struct {
@@ -355,7 +364,6 @@ struct host {
     int le_irk_ok;
     int le_scanning;
     unsigned le_foreign;        /* AnyController: LE links that were there before us, by bit */
-    int le_scan_pace;           /* AnyController: 1 all the time, 2 a tenth of it */
     long t_scan;
     link_t *dhkey_owner;            /* the link a DHKey is being made for */
 
@@ -367,7 +375,6 @@ struct host {
     struct { unsigned handle; long since, seen; } sys_link[4];     /* links of the system's that sent data */
     long opened_at;
     long acl_since;                 /* since when data is read: a pad of ours is linked */
-    long acl_hold_at;               /* a call missed by the system is expected again then, 0: none */
     long acl_hold_until;
     int inquiring;
     unsigned char defer_rec[14];    /* a pad found whose extended answer came empty (cut short) */
@@ -378,20 +385,25 @@ struct host {
     long search_started;            /* when the current search really began (to time how long finding a pad takes) */
     long inq_started;               /* when the inquiry in progress began, for the watchdog */
     int dead;               /* the transport is gone */
-    int scan_orig, scan_set; /* page scan as found, and as we set it (-1: untouched) */
-    int ps_saved;            /* page scan lightened for pairing: the system's value is below */
-    unsigned ps_orig_iv, ps_orig_win;
-    long ps_check_at;        /* when to look at the page scan again while pairing */
-    int ps_lightened;        /* times it was lightened in this run */
-    unsigned ps_set_iv, ps_set_win; /* the light page scan we wrote */
-    long ps_restore_at;      /* putting it back failed: try again then */
+    int scan_orig;              /* page scan enable as found */
+    unsigned ps_orig_iv, ps_orig_win;   /* page scan activity as found */
+    int ps_type_orig;           /* page scan type as found, -1: left alone */
+    enum { DOOR_SYSTEM, DOOR_SHUT, DOOR_OURS } door;    /* who gets the calls */
+    int ps_ours;                /* the page scan activity is ours */
+    long quiet_until;           /* not listened before then: the system may be setting a link up */
+    long listen_at, listen_end, share_at;
+    int le_listen;              /* LE pads are listened for now */
+    int search_ms;              /* a search that starts at search_at */
+    long search_at;
+    int aside_due;              /* host_poll() is to stand aside, for aside_ms */
+    long aside_ms;
+    host_system_news aside_why;
     int reads_now;           /* event reads the transport keeps now */
     long full_reads_until;   /* a command was sent: all reads until its reply can come */
     int turned_down;         /* calls of the pad itself turned down in this search */
     int fresh_left;          /* links that may still be made again in this search */
     int reject_pending;      /* one of them was just turned down: is it really a call? */
     unsigned char reject_addr[6];
-    int ps_restore_tries;
     long last_rx, probe_at; /* liveness: anything heard, last probe */
     int probes;
 
@@ -438,6 +450,7 @@ void le_on_encryption(host_t *h, link_t *l, int status, int on);
 void le_step(host_t *h, link_t *l, long now);
 void le_poll(host_t *h, long now);
 void le_shutdown(host_t *h);
+const uint8_t *link_id_addr(const link_t *l);
 void le_scan_stop(host_t *h);
 void le_on_create_status(host_t *h, int status);
 int  le_send_report(host_t *h, link_t *l, const unsigned char *rep, int len);
