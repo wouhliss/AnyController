@@ -44,14 +44,16 @@
  * a pad, when someone is likely to be pairing. */
 #define SEARCH_KEEN_MS       180000
 #define SEARCH_KEEN_BURST    2600
-#define SEARCH_BURST         2600
+#define SEARCH_BURST         1300    /* next to connected controllers, the PS5's too */
 #define SEARCH_KEEN_EVERY_MS 13000
 #define SEARCH_EVERY_MS      30000
 /* With pads connected, it goes on for a minute after the last one, for the
- * others of a group. After that only once they have all been put down, and not
- * for ever: a game in progress is never disturbed. */
+ * others of a group, while nobody touches those. After that only once they have
+ * all been put down for longer, and not for ever: a game in progress is never
+ * disturbed. */
 #define GROUP_MS             60000
 #define GROUP_EVERY_MS       8000
+#define GROUP_UNTOUCHED_MS   3000
 #define UNTOUCHED_MS         10000
 #define UNTOUCHED_MAX_MS     300000
 
@@ -455,6 +457,8 @@ static void on_idle(void *ud)
 
 static void on_system(void *ud, host_system_news what)
 {
+    static long full_said_ms;
+
     (void)ud;
     switch (what) {
     case SYSTEM_CALL_LEFT:
@@ -462,8 +466,13 @@ static void on_system(void *ud, host_system_news what)
     case SYSTEM_CALL_AGAIN:
         hooks.notify("Press the PS button on the DualSense once more: the PS5 is ready for it now");
         break;
-    case SYSTEM_LINK:
-        hooks.notify("A DualSense is connecting: other Bluetooth controllers pause for up to 20 seconds");
+    case SYSTEM_REFUSED:
+        hooks.notify("The PS5 did not take that DualSense. Press its PS button to try again");
+        break;
+    case SYSTEM_FULL:
+        if (!full_said_ms || now_ms() - full_said_ms > 5000)
+            hooks.notify("The PS5 already has 4 controllers, the most it takes. Turn one off first");
+        full_said_ms = now_ms();
         break;
     case SYSTEM_PAIRING:
         hooks.notify("The PS5 is searching for controllers: AnyController waits for a minute");
@@ -535,6 +544,16 @@ static void set_user(int slot, int32_t user, bool sure, const char *why)
 
 static bool told_by_ps5;        /* its log names the owners */
 
+/* Controllers of the PS5's own that are connected, as far as it is known. */
+static int others(void)
+{
+    int n = console_log_controllers();
+
+    for (int i = 0; i < HOST_MAX_PADS; i++)
+        n -= pads[i].used && pads[i].vpad;
+    return n > 0 ? n : 0;
+}
+
 static void read_console_log(long now)
 {
     static const char *source;
@@ -582,6 +601,7 @@ static void read_console_log(long now)
             }
         }
     }
+    host_system_count(host, others(), console_log_controllers() >= CONSOLE_MAX);
     if (!console_log_source())
         told_by_ps5 = false;        /* back to working it out */
     if (!told || source != console_log_source()) {
@@ -741,14 +761,16 @@ static void search(long now)
         if (p->side && p->partner < 0 && !p->alone)
             half = true;            /* its other half needs no virtual pad */
     }
-    if (!vpad_available() && !half)
-        return;
+    if ((!vpad_available() || console_log_controllers() >= CONSOLE_MAX) && !half)
+        return;                     /* no room for another */
 
     bool group = connected && now - latest < GROUP_MS;
-    if (connected && !group && (now - touched < UNTOUCHED_MS || now - touched > UNTOUCHED_MAX_MS))
+    if (connected && !half && now - touched < (group ? GROUP_UNTOUCHED_MS : UNTOUCHED_MS))
+        return;
+    if (connected && !group && now - touched > UNTOUCHED_MAX_MS)
         return;
 
-    if (host_search(host, !connected && now < keen_until_ms ? SEARCH_KEEN_BURST : SEARCH_BURST))
+    if (host_search(host, !connected && !others() ? SEARCH_KEEN_BURST : SEARCH_BURST))
         next_search_ms = now + (group ? GROUP_EVERY_MS : now < keen_until_ms ? SEARCH_KEEN_EVERY_MS : SEARCH_EVERY_MS);
     else
         next_search_ms = now + 500;     /* busy with a pad, or standing aside */
@@ -839,6 +861,7 @@ void bt_init(const BtHooks *h)
     mkdir(STATE_DIR, 0755);
     log_open(LOG_PATH);
     log_line("=== AnyController %s ===", ANYCONTROLLER_VERSION);
+    unlink(STATE_DIR "/onepress.txt");      /* of 0.5.1-beta.6 */
     if (ANYCONTROLLER_TEST) {
         log_screen(hooks.notify);
         console_log_copy(PS5_LOG_PATH);

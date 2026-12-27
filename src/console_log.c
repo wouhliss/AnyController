@@ -11,6 +11,12 @@
  *
  *   [CIM] [0] 0x5030d 0x109f66dc ...
  *
+ * After each change there is a table of its four places, "[o]" for a taken one:
+ *
+ *   [SceShellUI][Pss] ConnectedDeviceStatus: count=3
+ *   [SceShellUI][Pss]   [c][DeviceId          ][UserId    ][Model     ]
+ *   [SceShellUI][Pss]   [o][0x0000000000050300][0x109f66dc][DUALSENSE ]
+ *
  * The id is the handle that /dev/hid gave for the virtual pad. Nothing else
  * tells a payload any of this: the PS5 goes on accepting the input of a pad
  * that was switched off from its menu.
@@ -50,6 +56,7 @@ static char        line[1024];
 static size_t      line_len;
 static FILE       *copy;
 static char        copy_path[128];
+static int         controllers = -1, rows, taken;
 
 static time_t now_s(void)
 {
@@ -69,6 +76,7 @@ static bool open_log(void)
         return false;
     retry_at = now_s() + RETRY_S;
     line_len = buf_len = buf_at = 0;
+    controllers = -1;
     opened_at = now_s();
     heard = false;
 
@@ -134,6 +142,24 @@ static void copy_line(void)
 const char *console_log_source(void)
 {
     return source;
+}
+
+static void count_controllers(void)
+{
+    const char *p;
+
+    if (strstr(line, "ConnectedDeviceStatus: count=")) {
+        rows = taken = 0;
+    } else if ((p = strstr(line, "[Pss]   [")) != NULL && p[10] == ']' && (p[9] == 'o' || p[9] == ' ')) {
+        taken += p[9] == 'o';
+        if (++rows == CONSOLE_MAX)
+            controllers = taken;
+    }
+}
+
+int console_log_controllers(void)
+{
+    return fd >= 0 ? controllers : -1;
 }
 
 /* The next whole line, or false. */
@@ -288,6 +314,7 @@ bool console_log_next(const uint32_t *devices, int n, ConsoleNews *news)
         if (strstr(line, "[AnyController]"))
             continue;
         copy_line();
+        count_controllers();
         if ((strstr(line, "SCE_MBUS_EVENT_DEVICE_ADDED") || strstr(line, "sceMbusDisconnectDevice(")) &&
             !names_any(line, devices, n)) {
             const char *id = strstr(line, "0x");

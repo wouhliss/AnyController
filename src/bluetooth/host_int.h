@@ -17,8 +17,6 @@
 #define OP_DISCONNECT           0x0406
 #define OP_ACCEPT_CONNECTION    0x0409
 #define OP_REJECT_CONNECTION    0x040A
-#define OP_READ_ACCEPT_TIMEOUT  0x0C15
-#define OP_WRITE_ACCEPT_TIMEOUT 0x0C16
 #define OP_READ_PAGE_SCAN_TYPE  0x0C46
 #define OP_WRITE_PAGE_SCAN_TYPE 0x0C47
 #define OP_LINK_KEY_REPLY       0x040B
@@ -79,28 +77,29 @@
 #define T_YIELD         45000   /* events left to the system after a call that is not ours: longer than two
                                  * of a DualSense's attempts, some 20 s apart, so its next one reaches the system */
 #define T_LEAVING        5000   /* ... and while the PS5 disconnects one of its controllers */
-#define T_HANDED         4000   /* a call handed to the PS5 (see "one press" in host.c) has worked by then */
+#define T_HANDED         5000   /* a call handed to the PS5 (see "one press" in host.c) has worked by then */
 #define T_TOLD_AGAIN     2500   /* ... and a DualSense turned down does not call again by itself after that */
-#define T_LAPSE           100   /* a call left to lapse does so after this long */
 #define SYS_HANDLE_FIRST 0x32   /* the chip numbers its Classic links from here, */
 #define SYS_HANDLES        12   /* and this many are looked at */
 #define T_ASIDE_DONE     3000   /* standing aside ends this long after the PS5 has the controller */
-#define T_ASIDE_PLAYING 20000   /* ... or after this long, if pads of ours are connected: they pause */
+#define T_ASIDE_PLAYING 20000   /* the PS5 is searching while pads of ours are connected: they pause this long */
+#define T_FINISH_DATA     600   /* our reads of data are given this long to finish before a call is handed over */
+#define T_ASIDE_TOLD    12000   /* a DualSense told to call again calls the PS5 itself: our pads pause this long */
+#define T_REFUSED       60000   /* ... which is done if the PS5 did not take a call handed over this recently */
+#define T_FEW_READS      4000   /* a DualSense that the PS5 just got is being started: few reads of data for this long */
 /* Who may call (see "the door" in host.c). */
 #define T_QUIET          2400   /* a connection to the system that has begun is set up by then */
 #define T_LISTEN          450   /* we listen for this long... */
 #define T_LISTEN_EVERY   2500   /* ... this often */
+#define T_LISTEN_PLAYING 3500   /* ... and this often while pads of ours are connected */
 #define T_SHARE_SYSTEM   1800   /* only LE pads are awaited: the system may be called for this long... */
 #define T_SHARE_LISTEN    700   /* ... and after T_QUIET we listen for them */
 #define T_START_CLASSIC 60000   /* Classic pads of an earlier session are awaited this long */
-#define T_ACL_ADDED      1500   /* the pause ends this long after the PS5 has the controller */
-#define T_ACL_SETTLED    3000   /* links seen this soon after our reads began were there before */
+#define T_ACL_ADDED       800   /* the pause ends this long after the PS5 has the controller */
 #define T_ASIDE_PAIRING 60000   /* AnyController: ... and while a controller is paired with the system */
 #define T_ASIDE_GAP     10000   /* between two of those, so that ours are looked for now and then */
 #define T_INQ_STRAY      3000   /* results of our own search still come this long after its end */
-#define ACL_READS_SHARED    2   /* the system keeps one: enough for a pad of its own that is connected */
-#define T_ACL_STEADY     5000   /* ... which is one whose data has come for this long */
-#define T_ACL_KNOWN     10000   /* a link of the system's is over if silent for this long */
+#define ACL_READS_SHARED    2   /* ... this many */
 #define T_CHAN_CONNECT  2500
 #define T_SEC_STALL      800    /* AnyController: a step of the encryption not heard of by then is asked about */
 #define T_AUTH_STALL    3000    /* ... and an authentication started again */
@@ -125,6 +124,8 @@
 #define T_REPAGE_WAIT     500   /* between a failed call and the next */
 #define PS_OURS_INTERVAL 0x0080 /* listening for calls ourselves: 11 ms every 80 */
 #define PS_OURS_WINDOW   0x0012
+#define PS_PLAY_INTERVAL 0x0100 /* ... every 160 while pads of ours are connected */
+#define T_STATS         30000   /* test versions: how the input arrives, this often */
 #define PS_SYS_INTERVAL     668 /* the system's own setting, if it cannot be told any more */
 #define PS_SYS_WINDOW       334
 #define INQUIRY_LEN         8   /* in units of 1.28 s */
@@ -139,8 +140,7 @@
 #define T_RESTORE        250    /* AnyController: kept for the chip's settings when the payload stops */
 #define T_OFF_LOST      2000    /* ... and its Disconnection Complete this long to arrive */
 #define T_FULL_READS     200    /* AnyController: all event reads are kept this long after a command */
-#define HOST_ACL_READS     20   /* while a pad of ours is set up */
-#define ACL_READS_STEADY    4   /* ... and once all of them are */
+#define HOST_ACL_READS     20   /* with fewer, the system's reads take more of our pads' input: at 4 and 2 it was lost */
 #define T_SILENT_STREAM  800    /* AnyController: a pad that streams all the time went silent: is its link up? */
 #define T_SILENT        3000    /* ... and one that only reports changes */
 #define T_AWAY_CLASSIC 600000   /* a paired pad switched off is waited for this long (it can still be paired anew) */
@@ -148,6 +148,10 @@
 #define T_LE_OFF         5000   /* an LE pad switched off is not taken back for this long, */
 #define T_LE_LOST        600    /* AnyController: a call not answered by then may have been, unseen */
 #define T_LE_LOST_MORE  1500    /* ... asked again this often */
+#define LE_FAST             6   /* a Switch 2 pad is asked for its input every 7.5 ms, */
+#define LE_SHARED          12   /* ... or every 15 with CROWD Classic controllers around: a pair of Joy-Cons */
+#define CROWD               2   /* at 7.5 takes up to half of the air, and the others lag behind */
+#define T_INTERVAL      10000   /* changed no more often than this */
 #define LE_HANDLE_FIRST 0x200   /* the PS5's chip numbers its LE links from here */
 #define LE_HANDLES         8
 #define OP_LE_READ_CHANNEL_MAP 0x2015
@@ -251,6 +255,8 @@ typedef struct {
     int map_len;
 
     /* AnyController: a Nintendo Switch 2 controller, see ns2.c. */
+    int interval;                   /* asked for, in 1.25 ms */
+    long t_interval;
     int ns2, ns2_sync;              /* it is one; it was in pairing mode */
     int ns2_state, ns2_cmd, ns2_tries;
     long ns2_t;
@@ -302,6 +308,9 @@ typedef struct {
 
     chan sdp, ctrl, intr;
     int ready, disconnecting;
+    unsigned n_rx, n_late;          /* test versions: inputs, and those after a gap of 100 ms or more */
+    long gap;                       /* the longest gap, ms, */
+    int gap_why, why;               /* and what went on during it, since the last input: WHY_* */
     long t_rx, t_asked;             /* AnyController: last input, last "still there?" */
     long off_at;                    /* AnyController: told to switch off then, 0 if not */
     long off_again;             /* AnyController: when it was last told */
@@ -329,6 +338,8 @@ typedef struct {
     int seen_n[4];
     int pin_zero;                   /* "0000" was its PIN (legacy pairing) */
 } link_t;
+
+enum { WHY_SEARCH = 1, WHY_PAUSE = 2, WHY_LISTEN = 4, WHY_LINKING = 8 };
 
 struct host {
     hci_t hci;
@@ -379,7 +390,7 @@ struct host {
     long aside_again;               /* not before then for a pairing with the system */
     long inq_ours_until;            /* inquiry results that come later are the system's */
     int inq_fresh;                  /* none of ours was going on when this one was started */
-    struct { unsigned handle; long since, seen; } sys_link[4];     /* links of the system's that sent data */
+    struct { unsigned handle; long seen; } sys_link[4];     /* links of the system's that sent data */
     long opened_at;
     long acl_since;                 /* since when data is read: a pad of ours is linked */
     long acl_hold_until;
@@ -405,16 +416,18 @@ struct host {
     int aside_due;              /* host_poll() is to stand aside, for aside_ms */
     long aside_ms;
     host_system_news aside_why;
-    /* One press: how a call for the PS5 that came here gets to it. */
-    enum { WAY_HAND, WAY_LAPSE, WAY_TURN_DOWN, WAYS } way;     /* for the call in hand */
-    char way_path[256];
-    int way_fails[WAYS], way_worked[WAYS];
+    /* One press: a call for the PS5 that came here. */
     unsigned char call_addr[6];
     int call_held;              /* it is still unanswered */
+    int call_handed;            /* it was handed to the PS5, or else turned down */
     long call_until;            /* the PS5 has it by then, or it has not worked; 0: no call */
-    unsigned call_links;        /* links there were before it, by bit */
-    unsigned accept_timeout;    /* of the chip, as found; 0: not known */
-    int accept_short;           /* it is T_LAPSE now */
+    long refused_at;            /* when the PS5 last did not take one that was handed over */
+    unsigned call_links;        /* the PS5's links before it, by bit; 0: not known for certain */
+    int system_pads;            /* controllers of its own that the PS5 has */
+    int system_full;            /* the PS5 has as many controllers as it takes */
+    long few_reads_until;
+    unsigned sys_packets;       /* data of the system's read here, for the log */
+    long stats_at;
     int reads_now;           /* event reads the transport keeps now */
     long full_reads_until;   /* a command was sent: all reads until its reply can come */
     int turned_down;         /* calls of the pad itself turned down in this search */

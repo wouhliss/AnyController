@@ -26,6 +26,11 @@ typedef struct {
  * Opens the log when it is needed. */
 bool console_log_next(const uint32_t *devices, int n, ConsoleNews *news);
 
+/* How many controllers the PS5 has, the virtual ones included, or -1 if it has not
+ * said so yet. It takes CONSOLE_MAX. */
+#define CONSOLE_MAX 4
+int console_log_controllers(void);
+
 /* Test versions: everything the PS5 logs while it is read here also goes to this
  * file. The one before becomes path.1, and so does this one past 2 MB. NULL:
  * no more. */

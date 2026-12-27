@@ -26,7 +26,8 @@ typedef struct host host_t;
 typedef enum {
     SYSTEM_CALL_LEFT,           /* a controller called the system: left to it */
     SYSTEM_CALL_AGAIN,          /* the system does not have it: its PS button has to be pressed again */
-    SYSTEM_LINK,                /* one connects to it: our pads pause meanwhile */
+    SYSTEM_REFUSED,             /* the call was handed to the system, which did not take the controller */
+    SYSTEM_FULL,                /* a controller called, but the PS5 has no room for another */
     SYSTEM_LEAVING,             /* it disconnects one */
     SYSTEM_PAIRING,             /* the PS5 is searching: nothing is searched for here */
 } host_system_news;
@@ -59,6 +60,9 @@ int  host_search(host_t *h, int ms);
  * set up. It disconnects one of its own: the events of that are for the system. */
 void host_system_has_pad(host_t *h);
 void host_system_leaves_pad(host_t *h);
+/* How many controllers of its own the PS5 has, and whether that and ours are all
+ * it takes. Nobody is let in then. */
+void host_system_count(host_t *h, int others, int full);
 
 /* AnyController: the process is about to end without host_close(), from a signal
  * handler maybe: the system gets its calls back. */

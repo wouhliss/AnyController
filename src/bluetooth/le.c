@@ -555,12 +555,42 @@ void le_scan_stop(host_t *h)
     h->le_scanning = 0;
 }
 
+/* AnyController: how often the Switch 2 pads are asked for their input. */
+static void share_the_air(host_t *h, long now)
+{
+    int i, classic = h->system_pads, want;
+    uint8_t p[14];
+
+    if (now < h->yield_until) return;
+    for (i = 0; i < HOST_MAX_PADS; i++) classic += h->links[i].used && !h->links[i].le;
+    want = classic >= CROWD ? LE_SHARED : LE_FAST;
+    for (i = 0; i < HOST_MAX_PADS; i++) {
+        link_t *l = &h->links[i];
+        if (!l->used || !l->le_s.ns2 || !l->ready || l->off_at || l->disconnecting) continue;
+        if (!l->le_s.interval) l->le_s.interval = LE_FAST;          /* as it was called, see le_create() */
+        if (l->le_s.interval == want || (l->le_s.t_interval && now - l->le_s.t_interval < T_INTERVAL)) continue;
+        put16(p, l->handle);
+        put16(p + 2, (unsigned)want);
+        put16(p + 4, (unsigned)want);
+        put16(p + 6, 0);
+        put16(p + 8, 400);
+        put16(p + 10, 0);
+        put16(p + 12, 3);
+        if (!send_cmd(h, OP_LE_CONN_UPDATE, p, 14)) continue;
+        l->le_s.interval = want;
+        l->le_s.t_interval = now;
+        log_line("%s: asked for its input every %s ms", pad_label(l), want == LE_FAST ? "7.5" : "15");
+        return;                 /* one at a time: the chip drops a command that comes too soon */
+    }
+}
+
 void le_poll(host_t *h, long now)
 {
     int want = 0, i;
     uint8_t p[2];
 
     if (!h->le_ok) return;
+    share_the_air(h, now);
     if (now < h->pair_until) want = 1;
     if (h->le_listen) want = 1;                 /* AnyController: for paired ones, see mind_the_door() */
     for (i = 0; i < HOST_MAX_PADS; i++)
