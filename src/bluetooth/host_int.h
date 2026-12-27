@@ -215,7 +215,16 @@ typedef struct {
     long ns2_t;
     uint8_t ns2_wait[2];            /* the command whose reply is awaited */
     uint16_t ns2_input, ns2_command, ns2_reply, ns2_own;    /* handles */
+    uint16_t ns2_switch[3], ns2_rate[3];    /* descriptors of input, own report and replies */
+    uint8_t ns2_props[3];
+    int ns2_desc;                   /* the one whose descriptors are being looked up */
     int ns2_mutes;                  /* times it was found silent */
+    int ns2_sent, ns2_answers;      /* commands */
+    int ns2_last;                   /* command under way when the last early report came */
+    int ns2_switch_is, ns2_read_len;    /* read back; an error is negative */
+    uint16_t ns2_poll;              /* input read over and over from this handle */
+    int ns2_polls, ns2_alive;
+    uint8_t ns2_count;
     int ns2_console;                /* asked for its own report, as the console does */
     int ns2_light;                  /* player shown by its lights, -1: not set yet */
     int ns2_reports, ns2_early;     /* input received; of it, from its first piece alone */

@@ -15,7 +15,8 @@
  *                 model's own (0x07, 0x08 or 0x09), which the console uses.
  *                 Some controllers accept to send the first and never do:
  *                 they are then started as the console would, and asked for
- *                 the second.
+ *                 the second. If that fails too, the first is read over and
+ *                 over.
  *
  * Protocol: ndeadly's switch2_controller_research. Order and choice of the
  * start-up commands: joy2con and joycon2-dongle (both GPL-3.0-or-later), which
@@ -38,11 +39,16 @@
 #define T_NS2_CMD      1000
 #define NS2_TRIES         4
 #define T_NS2_MUTE     1500         /* ready but no input: another way is tried */
-#define NS2_MUTE_TRIES    2
+#define T_NS2_DEAF      300         /* between commands, if none is ever answered */
+#define T_NS2_POLL     1500         /* reading it has to show it alive within this long */
+#define T_NS2_REREAD    100
 #define NS2_MTU         185
 
-enum { N_START, N_MTU, N_CHARS, N_GATE, N_REPLY_ON, N_COMMANDS, N_RATE, N_INPUT_ON,
-       N_OWN_RATE, N_OWN_ON, N_DONE };
+enum {
+    N_START, N_MTU, N_CHARS, N_DESCS, N_GATE, N_REPLY_ON, N_RATE, N_INPUT_ON, N_COMMANDS, N_DONE,
+    /* For pads that send no input: */
+    N_CHECK_SWITCH, N_CHECK_READ, N_OWN_RATE, N_OWN_ON, N_POLL
+};
 
 /* Start-up commands, in order. */
 enum {
@@ -238,6 +244,32 @@ static void write_handle(host_t *h, link_t *l, uint16_t handle, uint8_t value)
 
 /* ---- start-up ------------------------------------------------------------------ */
 
+/* The characteristics that are turned on, as indices of the arrays of le_link. */
+enum { S_INPUT, S_OWN, S_REPLY, S_COUNT };
+
+static uint16_t value_of(const le_link *e, int s)
+{
+    return s == S_INPUT ? e->ns2_input : s == S_OWN ? e->ns2_own : e->ns2_reply;
+}
+
+static void turn_on(host_t *h, link_t *l, int s)
+{
+    le_link *e = &l->le_s;
+
+    /* 1: notifications, 2: indications, whichever it has. */
+    write_handle(h, l, e->ns2_switch[s], (e->ns2_props[s] & 0x30) == 0x20 ? 2 : 1);
+}
+
+static void read_handle(host_t *h, link_t *l, uint16_t handle)
+{
+    uint8_t q[3] = { 0x0A };
+
+    put16(q + 1, handle);
+    le_att_send(h, l, q, 3);
+}
+
+static void next_command(host_t *h, link_t *l, long now);
+
 static void go(host_t *h, link_t *l, int state)
 {
     le_link *e = &l->le_s;
@@ -257,57 +289,47 @@ static void go(host_t *h, link_t *l, int state)
         put16(q + 5, 0x2803);
         le_att_send(h, l, q, 7);
         break;
+    case N_DESCS:                       /* find information: what follows a value */
+        q[0] = 0x04;
+        put16(q + 1, e->cursor);
+        put16(q + 3, value_of(e, e->ns2_desc) + 6);
+        le_att_send(h, l, q, 5);
+        break;
     case N_GATE:
         write_handle(h, l, H_GATE, 1);
         break;
     case N_REPLY_ON:
-        write_handle(h, l, (uint16_t)(e->ns2_reply + 1), 1);
+        turn_on(h, l, S_REPLY);
         break;
     case N_RATE:                        /* a descriptor the console writes before the next one */
-        write_handle(h, l, (uint16_t)(e->ns2_input + 2), 0x85);
+        if (e->ns2_rate[S_INPUT]) write_handle(h, l, e->ns2_rate[S_INPUT], 0x85);
+        else go(h, l, N_INPUT_ON);
         break;
     case N_INPUT_ON:
-        write_handle(h, l, (uint16_t)(e->ns2_input + 1), 1);
+        turn_on(h, l, S_INPUT);
+        break;
+    case N_COMMANDS:
+        next_command(h, l, now_ms());
+        break;
+    case N_CHECK_SWITCH:
+        read_handle(h, l, e->ns2_switch[S_INPUT]);
+        break;
+    case N_CHECK_READ:
+        read_handle(h, l, e->ns2_input);
         break;
     case N_OWN_RATE:
-        write_handle(h, l, (uint16_t)(e->ns2_own + 2), 0x85);
+        if (e->ns2_rate[S_OWN]) write_handle(h, l, e->ns2_rate[S_OWN], 0x85);
+        else go(h, l, N_OWN_ON);
         break;
     case N_OWN_ON:
-        write_handle(h, l, (uint16_t)(e->ns2_own + 1), 1);
+        turn_on(h, l, S_OWN);
+        break;
+    case N_POLL:
+        read_handle(h, l, e->ns2_poll);
         break;
     default:
         break;
     }
-}
-
-static void next_command(host_t *h, link_t *l, long now)
-{
-    le_link *e = &l->le_s;
-    int end = e->ns2_console ? C_COUNT : C_CONSOLE;
-
-    if (e->ns2_console && l->announced) {       /* it was only slow */
-        e->ns2_state = N_DONE;
-        return;
-    }
-    e->ns2_tries = 0;
-    e->ns2_t = now;
-    while (e->ns2_cmd < end && !start_command(h, l, e->ns2_cmd)) e->ns2_cmd++;
-    if (e->ns2_cmd >= end) go(h, l, e->ns2_console ? N_OWN_RATE : N_RATE);
-}
-
-static void chars_found(host_t *h, link_t *l)
-{
-    le_link *e = &l->le_s;
-
-    if (!e->ns2_input || !e->ns2_command || !e->ns2_reply)
-        log_line("le pad %s: not every characteristic found, using the usual handles", addr_str(l->addr));
-    if (!e->ns2_input) e->ns2_input = H_INPUT;
-    if (!e->ns2_command) e->ns2_command = H_COMMAND;
-    if (!e->ns2_reply) e->ns2_reply = H_REPLY;
-    if (!e->ns2_own) e->ns2_own = H_OWN;
-    log_show("%s: handles %#x %#x %#x %#x, MTU %u", pad_label(l),
-             e->ns2_input, e->ns2_own, e->ns2_command, e->ns2_reply, e->mtu);
-    go(h, l, N_GATE);
 }
 
 static void finished(host_t *h, link_t *l)
@@ -324,6 +346,108 @@ static void finished(host_t *h, link_t *l)
     link_ready(h, l);
 }
 
+static void next_command(host_t *h, link_t *l, long now)
+{
+    le_link *e = &l->le_s;
+    int end = e->ns2_console ? C_COUNT : C_CONSOLE;
+
+    if (e->ns2_console && l->announced) {       /* it was only slow */
+        go(h, l, N_DONE);
+        return;
+    }
+    e->ns2_tries = 0;
+    e->ns2_t = now;
+    while (e->ns2_cmd < end && !start_command(h, l, e->ns2_cmd)) e->ns2_cmd++;
+    if (e->ns2_cmd < end) e->ns2_sent++;
+    else if (e->ns2_console) go(h, l, N_OWN_RATE);
+    else finished(h, l);
+}
+
+static void chars_found(host_t *h, link_t *l)
+{
+    le_link *e = &l->le_s;
+    int s;
+
+    if (!e->ns2_input || !e->ns2_command || !e->ns2_reply)
+        log_show("%s: not every channel found, using the usual ones", pad_label(l));
+    if (!e->ns2_input) e->ns2_input = H_INPUT;
+    if (!e->ns2_command) e->ns2_command = H_COMMAND;
+    if (!e->ns2_reply) e->ns2_reply = H_REPLY;
+    if (!e->ns2_own) e->ns2_own = H_OWN;
+    for (s = 0; s < S_COUNT; s++) e->ns2_switch[s] = (uint16_t)(value_of(e, s) + 1);
+    e->ns2_desc = 0;
+    e->cursor = (uint16_t)(value_of(e, 0) + 1);
+    go(h, l, N_DESCS);
+}
+
+/* The descriptors that follow a characteristic's value: where it is turned on
+ * is one of them, and not always the first. */
+static void descs_found(host_t *h, link_t *l, const uint8_t *d, int n, int err)
+{
+    static const uint8_t rate[16] = { 0xcb, 0x6e, 0x48, 0x80, 0xdf, 0x95, 0x57, 0x95,
+                                      0xee, 0x4d, 0x24, 0x5a, 0x10, 0x55, 0x9d, 0x67 };
+    le_link *e = &l->le_s;
+    int s = e->ns2_desc, size = !err && n >= 2 && d[1] == 2 ? 18 : 4, over = err || n < 2 + size, i;
+
+    for (i = 2; !over && i + size <= n; i += size) {
+        uint16_t handle = (uint16_t)le16(d + i);
+        e->cursor = (uint16_t)(handle + 1);
+        if (size == 18) {
+            if (memcmp(d + i + 2, rate, 16) == 0) e->ns2_rate[s] = handle;
+        } else if (le16(d + i + 2) == 0x2902) {
+            e->ns2_switch[s] = handle;
+        } else if (le16(d + i + 2) == 0x2803 || le16(d + i + 2) == 0x2800) {
+            over = 1;                           /* the next characteristic or service */
+        }
+    }
+    if (!over && e->cursor <= value_of(e, s) + 6) {
+        go(h, l, N_DESCS);
+        return;
+    }
+    if (++e->ns2_desc < S_COUNT) {
+        e->cursor = (uint16_t)(value_of(e, e->ns2_desc) + 1);
+        go(h, l, N_DESCS);
+        return;
+    }
+    log_show("%s: input %#x switch %#x, own %#x switch %#x, replies %#x switch %#x, MTU %u", pad_label(l),
+             e->ns2_input, e->ns2_switch[S_INPUT], e->ns2_own, e->ns2_switch[S_OWN],
+             e->ns2_reply, e->ns2_switch[S_REPLY], e->mtu);
+    go(h, l, N_GATE);
+}
+
+/* Reads a report that came as `d`, from the characteristic `handle`. */
+static void report(host_t *h, link_t *l, uint16_t handle, const uint8_t *d, int n)
+{
+    uint8_t rep[80];
+
+    if (n > (int)sizeof rep - 1) n = (int)sizeof rep - 1;
+    rep[0] = handle == l->le_s.ns2_input ? 0x05 : own_report(l);
+    memcpy(rep + 1, d, (size_t)n);
+    link_input(h, l, rep, n + 1);
+}
+
+/* The value of the input characteristic, asked for because it is not sent. It
+ * is used only if it is alive: a counter that moves, and a stick that is not
+ * at zero, where none ever rests. */
+static void polled(host_t *h, link_t *l, const uint8_t *d, int n)
+{
+    static const uint8_t zero[3];
+    le_link *e = &l->le_s;
+    int stick = e->ns2_poll == e->ns2_input ? (l->pid == 0x2066 ? 13 : 10) : 5;
+
+    e->ns2_read_len = n;
+    if (n >= NS2_CONTROLS && memcmp(d + stick, zero, 3) != 0) {
+        if (!e->ns2_alive && d[0] != e->ns2_count && e->ns2_polls > 0) {
+            e->ns2_alive = 1;
+            log_show("%s: sends no input, so it is read from it instead", pad_label(l));
+        }
+        e->ns2_count = d[0];
+        if (e->ns2_alive) report(h, l, e->ns2_poll, d, n);
+    }
+    e->ns2_polls++;
+    if (l->used && !l->disconnecting) go(h, l, N_POLL);
+}
+
 /* The answer to our pending request. */
 void ns2_response(host_t *h, link_t *l, const uint8_t *d, int n)
 {
@@ -333,8 +457,8 @@ void ns2_response(host_t *h, link_t *l, const uint8_t *d, int n)
 
     if (!err && d[0] != e->req[0] + 1) return;
     e->req_len = 0;
-    /* The end of the list of characteristics is an error too. */
-    if (err && e->ns2_state != N_CHARS)
+    /* The end of a list is an error too. */
+    if (err && e->ns2_state != N_CHARS && e->ns2_state != N_DESCS)
         log_show("%s: request %#04x refused in step %d (error %#04x)", pad_label(l), d[1], e->ns2_state, d[4]);
 
     switch (e->ns2_state) {
@@ -350,37 +474,63 @@ void ns2_response(host_t *h, link_t *l, const uint8_t *d, int n)
         }
         for (i = 2; i + d[1] <= n; i += d[1]) {
             uint16_t value = (uint16_t)le16(d + i + 3);
+            const uint8_t *uuid = d + i + 5;
             e->cursor = (uint16_t)(le16(d + i) + 1);
             if (d[1] != 21) continue;           /* a 16-bit uuid */
-            if (memcmp(d + i + 5, uuid_input, 16) == 0) e->ns2_input = value;
-            else if (memcmp(d + i + 5, uuid_command, 16) == 0) e->ns2_command = value;
-            else if (memcmp(d + i + 5, uuid_reply, 16) == 0) e->ns2_reply = value;
-            else if (memcmp(d + i + 5, uuid_own[own_report(l) - 0x07], 16) == 0) e->ns2_own = value;
+            if (memcmp(uuid, uuid_command, 16) == 0) {
+                e->ns2_command = value;
+            } else if (memcmp(uuid, uuid_input, 16) == 0) {
+                e->ns2_input = value;
+                e->ns2_props[S_INPUT] = d[i + 2];
+            } else if (memcmp(uuid, uuid_own[own_report(l) - 0x07], 16) == 0) {
+                e->ns2_own = value;
+                e->ns2_props[S_OWN] = d[i + 2];
+            } else if (memcmp(uuid, uuid_reply, 16) == 0) {
+                e->ns2_reply = value;
+                e->ns2_props[S_REPLY] = d[i + 2];
+            }
         }
         if (e->ns2_input && e->ns2_command && e->ns2_reply) chars_found(h, l);
         else go(h, l, N_CHARS);
         break;
-    case N_GATE:                                /* fine if refused */
+    case N_DESCS:
+        descs_found(h, l, d, n, err);
+        break;
+    case N_GATE:                                /* fine if refused, like the next ones */
         go(h, l, N_REPLY_ON);
         break;
     case N_REPLY_ON:
-        e->ns2_state = N_COMMANDS;
-        e->ns2_cmd = 0;
-        next_command(h, l, now_ms());
+        go(h, l, N_RATE);
         break;
-    case N_RATE:                                /* fine if refused */
+    case N_RATE:
         go(h, l, N_INPUT_ON);
         break;
     case N_INPUT_ON:
-        if (err) link_disconnect(h, l, "it would not send its input");
-        else finished(h, l);
+        e->ns2_cmd = 0;
+        go(h, l, N_COMMANDS);
+        break;
+    case N_CHECK_SWITCH:
+        e->ns2_switch_is = err ? -(int)d[4] : n >= 2 ? d[1] : 0;
+        go(h, l, N_CHECK_READ);
+        break;
+    case N_CHECK_READ:
+        e->ns2_read_len = err ? -(int)d[4] : n - 1;
+        log_show("%s: its switch reads %d, its input %d bytes. Starting it as the Switch 2 does", pad_label(l),
+                 e->ns2_switch_is, e->ns2_read_len);
+        e->ns2_console = 1;
+        e->ns2_cmd = C_CONSOLE;
+        go(h, l, N_COMMANDS);
         break;
     case N_OWN_RATE:
         go(h, l, N_OWN_ON);
         break;
     case N_OWN_ON:
         e->ns2_t = now_ms();
-        e->ns2_state = N_DONE;
+        go(h, l, N_DONE);
+        break;
+    case N_POLL:
+        if (err) e->ns2_read_len = -(int)d[4];  /* ns2_step() goes on to the next way */
+        else polled(h, l, d + 1, n - 1);
         break;
     default:
         break;
@@ -392,6 +542,7 @@ static void on_reply(host_t *h, link_t *l, const uint8_t *d, int n)
     le_link *e = &l->le_s;
     int i = e->ns2_cmd;
 
+    e->ns2_answers++;
     if (e->ns2_state != N_COMMANDS || n < 8 || d[0] != e->ns2_wait[0] || d[3] != e->ns2_wait[1]) return;
 
     if (i == C_FIRMWARE && d[1] == 0x01 && n >= 11)
@@ -420,16 +571,18 @@ static void on_reply(host_t *h, link_t *l, const uint8_t *d, int n)
 void ns2_notification(host_t *h, link_t *l, uint16_t handle, const uint8_t *d, int n)
 {
     le_link *e = &l->le_s;
-    uint8_t rep[80];
 
     if (handle == e->ns2_reply) {
         on_reply(h, l, d, n);
     } else if ((handle == e->ns2_input || handle == e->ns2_own) && n > 0) {
-        if (n > (int)sizeof rep - 1) n = (int)sizeof rep - 1;
         e->ns2_reports++;
-        rep[0] = handle == e->ns2_input ? 0x05 : own_report(l);
-        memcpy(rep + 1, d, (size_t)n);
-        link_input(h, l, rep, n + 1);
+        if (e->ns2_state == N_POLL) {           /* it sends after all */
+            e->req_len = 0;
+            go(h, l, N_DONE);
+        }
+        /* Not before its calibration is known. */
+        if (e->ns2_state == N_COMMANDS) e->ns2_last = e->ns2_cmd;
+        if (l->ready) report(h, l, handle, d, n);
     } else if (!e->ns2_odd) {
         e->ns2_odd = handle;
         log_show("%s: %d bytes from handle %#x, not expected", pad_label(l), n, handle);
@@ -456,28 +609,31 @@ int ns2_first_piece(host_t *h, link_t *l)
     return 1;
 }
 
-/* Connected, asked for its input, and silent. */
+/* Connected, asked for its input, and silent: the other ways, in turn. */
 static void mute(host_t *h, link_t *l, long now)
 {
     le_link *e = &l->le_s;
 
     e->ns2_t = now;
-    if (!e->ns2_console) {
-        log_show("%s: silent (%d reports), starting it as the Switch 2 does", pad_label(l), e->ns2_reports);
-        e->ns2_console = 1;
-        e->ns2_mutes = 0;
-        e->ns2_cmd = C_CONSOLE;
-        e->ns2_state = N_COMMANDS;
-        next_command(h, l, now);
-    } else if (e->ns2_mutes < NS2_MUTE_TRIES) {
-        e->ns2_mutes++;
-        log_show("%s: still silent (%d reports, %d in pieces), asking again", pad_label(l),
-                 e->ns2_reports, e->ns2_early);
-        write_handle(h, l, (uint16_t)((e->ns2_mutes & 1 ? e->ns2_input : e->ns2_own) + 1), 1);
-    } else if (e->ns2_mutes == NS2_MUTE_TRIES) {
-        e->ns2_mutes++;
-        log_show("%s: NO INPUT (%d reports, %d in pieces, other handle %#x)", pad_label(l),
-                 e->ns2_reports, e->ns2_early, e->ns2_odd);
+    switch (e->ns2_mutes++) {
+    case 0:
+        log_show("%s: silent (%d answers to %d commands, %d reports, the last at %d)", pad_label(l),
+                 e->ns2_answers, e->ns2_sent, e->ns2_reports, e->ns2_last);
+        go(h, l, N_CHECK_SWITCH);               /* then as the console does */
+        break;
+    case 1:
+    case 2:
+        e->ns2_poll = e->ns2_mutes == 2 ? e->ns2_input : e->ns2_own;
+        e->ns2_polls = 0;
+        go(h, l, N_POLL);
+        break;
+    case 3:
+        log_show("%s: NO INPUT: answers %d/%d, reports %d (%d in pieces, last %d), switch %d, read %d, other %#x",
+                 pad_label(l), e->ns2_answers, e->ns2_sent, e->ns2_reports, e->ns2_early, e->ns2_last,
+                 e->ns2_switch_is, e->ns2_read_len, e->ns2_odd);
+        break;
+    default:
+        break;
     }
 }
 
@@ -489,30 +645,44 @@ void ns2_step(host_t *h, link_t *l, long now)
         e->mtu = 23;
         go(h, l, N_MTU);
     } else if (e->ns2_state == N_COMMANDS) {
-        if (now - e->ns2_t < T_NS2_CMD) return;
-        if (++e->ns2_tries < (e->ns2_console ? 2 : NS2_TRIES)) {       /* it or its answer went astray */
-            e->ns2_t = now;
+        /* If it has answered none so far, the rest are not waited for. */
+        int deaf = !e->ns2_answers && e->ns2_sent > 1;
+
+        if (now - e->ns2_t < (deaf ? T_NS2_DEAF : T_NS2_CMD)) return;
+        if (!deaf && ++e->ns2_tries < (e->ns2_console ? 2 : NS2_TRIES)) {
+            e->ns2_t = now;                     /* it or its answer went astray */
             start_command(h, l, e->ns2_cmd);
             return;
         }
         /* None of them is vital: without its calibration or its pairing the
          * pad still plays. */
-        log_show("%s: no answer to command %#04x/%#04x, going on without it",
-                 pad_label(l), e->ns2_wait[0], e->ns2_wait[1]);
+        if (!deaf)
+            log_show("%s: no answer to command %#04x/%#04x, going on without it",
+                     pad_label(l), e->ns2_wait[0], e->ns2_wait[1]);
         e->ns2_cmd++;
         next_command(h, l, now);
-    } else if (e->ns2_state != N_DONE && e->req_len && now - e->t_req > T_NS2_ATT) {
-        if (e->req_tries < NS2_TRIES) {
+    } else if (e->ns2_state == N_POLL) {
+        if (e->ns2_light != l->out.player) send_lights(h, l);
+        if (!e->ns2_alive && now - e->ns2_t > T_NS2_POLL) {
+            e->req_len = 0;                     /* not a way either */
+            go(h, l, N_DONE);
+            mute(h, l, now);
+        } else if (e->req_len && now - e->t_req > T_NS2_REREAD) {
             le_att_send(h, l, e->req, e->req_len);
-        } else {
-            log_show("%s: step %d not answered", pad_label(l), e->ns2_state);
-            if (!l->ready) link_disconnect(h, l, "GATT not answered");
-            e->ns2_state = N_DONE;
-            e->ns2_t = now;
         }
     } else if (e->ns2_state == N_DONE) {
         if (e->ns2_light != l->out.player) send_lights(h, l);
         if (!l->announced && now - e->ns2_t > T_NS2_MUTE) mute(h, l, now);
+    } else if (e->req_len && now - e->t_req > T_NS2_ATT) {
+        if (e->req_tries < NS2_TRIES) {
+            le_att_send(h, l, e->req, e->req_len);
+            return;
+        }
+        log_show("%s: step %d not answered", pad_label(l), e->ns2_state);
+        if (!l->ready) link_disconnect(h, l, "GATT not answered");
+        e->req_len = 0;
+        e->ns2_t = now;
+        e->ns2_state = N_DONE;
     }
 }
 
@@ -521,5 +691,5 @@ int ns2_power_off(host_t *h, link_t *l)
 {
     static const uint8_t zero[12];
 
-    return l->le_s.ns2_state == N_DONE && command(h, l, 0x06, 0x02, zero, 12);
+    return (l->le_s.ns2_state == N_DONE || l->le_s.ns2_state == N_POLL) && command(h, l, 0x06, 0x02, zero, 12);
 }
