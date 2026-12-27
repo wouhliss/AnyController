@@ -11,6 +11,8 @@
 typedef enum {
     CONSOLE_OWNER,      /* the device was given to `user`, 0: to nobody */
     CONSOLE_GONE,       /* the device was disconnected */
+    CONSOLE_ADDED,      /* one that is not in `devices` was connected */
+    CONSOLE_LEAVING,    /* one that is not in `devices` is being disconnected */
     CONSOLE_UNKNOWN,    /* the PS5 turned a Bluetooth controller down (device 0) */
 } ConsoleEvent;
 

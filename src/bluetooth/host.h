@@ -25,7 +25,8 @@ typedef struct host host_t;
 
 typedef enum {
     SYSTEM_CALL_LEFT,           /* a controller called the system: left to it */
-    SYSTEM_CALL_REFUSED,        /* ... turned down, as it could not work next to our pads */
+    SYSTEM_LINK,                /* one connects to it: our pads pause meanwhile */
+    SYSTEM_LEAVING,             /* it disconnects one */
     SYSTEM_PAIRING,             /* the PS5 is searching: nothing is searched for here */
 } host_system_news;
 
@@ -38,9 +39,6 @@ typedef struct {
      * while it waits for the controller to answer at start-up. Must be quick
      * and must not call into the host. NULL: nothing to do. */
     void (*idle)(void *ud);
-    /* AnyController: one of the system's own controllers was stuck and has
-     * just been freed; switched on again, it should connect. NULL: ignored. */
-    void (*on_system_pad_freed)(void *ud);
     /* AnyController: about controllers that are not ours. NULL: ignored. */
     void (*on_system)(void *ud, host_system_news what);
 } host_events;
@@ -55,6 +53,11 @@ void host_poll(host_t *h, int timeout_ms);
 /* AnyController: one short search, meant to be repeated. Returns 0 if it cannot
  * start now: a pad is being linked, or the system is being left alone. */
 int  host_search(host_t *h, int ms);
+
+/* AnyController: what the PS5's log tells. It has a new controller: its link is
+ * set up. It disconnects one of its own: the events of that are for the system. */
+void host_system_has_pad(host_t *h);
+void host_system_leaves_pad(host_t *h);
 
 /* AnyController: switches the pad in `slot` off and ends its link. It stays
  * paired: switched on again, it reconnects. */

@@ -11,7 +11,9 @@ GPL-3.0-or-later. Changes made in December 2026 are marked `AnyController`:
 - searches repeat in short bursts instead of one pairing window;
 - event and ACL reads are kept only while they are needed, and events are read
   whole, so that the system gets the events of its own controllers;
-- a system controller whose disconnection was read here is freed when it calls.
+- a read that was started is never cancelled, which would also end the system
+  driver's own (see `hci_usb.c`), but finished;
+- everything stands aside while a controller connects to the system.
 
 | Files | From | Commit |
 |---|---|---|

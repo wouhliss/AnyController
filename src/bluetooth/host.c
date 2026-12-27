@@ -30,6 +30,7 @@ const char *addr_str(const unsigned char *a)
 }
 
 static int reads_full(host_t *h);
+static void pump(host_t *h, int timeout_ms);
 static void system_pairs(host_t *h, const char *how);
 static void system_data(host_t *h, unsigned handle, long now);
 
@@ -975,6 +976,7 @@ void link_input(host_t *h, link_t *l, const unsigned char *rep, int len)
     }
     if (r == PARSE_FULL) l->full = 1;
     if (r != PARSE_NONE && l->ready && !l->announced) announce(h, l, rep[0], len);
+    if (now_ms() < h->acl_hold_until) return;       /* read before the pause: it would stay pressed */
     if (r != PARSE_NONE && l->ready && h->ev.on_state)
         h->ev.on_state(h->ev.ud, slot_of(h, l), &l->st);
 }
@@ -1406,16 +1408,18 @@ static void stop_inquiry(host_t *h)
 
 /* ---- controllers of the system's (AnyController) ---------------------------------
  *
- * The chip has two controllers. The system's first DualSense seems to be on the
- * other one; a further one comes to this one, where each event and each packet
- * of data goes to whoever asked first. Next to pads of ours it cannot be set up:
- * the PS5 ends up with a "BT_UNKNOWN_DEVICE", and on losing the end of a link it
- * may refuse that DualSense until it is restarted. So:
- *   - a call to the system is left to it if no pad of ours is linked, else
- *     turned down, and the player told to pair it with us instead: a DualSense
- *     in pairing mode is a pad like any other here;
+ * A DualSense uses this same controller of the chip, where each event and each
+ * packet of data goes to whoever asked first. What matters most is in hci_usb.c:
+ * no read of ours is ever cancelled. Beyond that:
+ *   - nothing is read when nothing of ours is searched for, waited for or
+ *     connected;
+ *   - a call to the system that was read here is lost, but the DualSense calls
+ *     again by itself after some 20 s: the events are left to the system then;
+ *   - a link that is being set up loses its data to our reads while pads of ours
+ *     are connected: those pause until the PS5's log says that it has the
+ *     controller, or the time for its next attempt is over;
  *   - while the PS5 itself searches, which only its pairing screen does, nothing
- *     is searched for here. */
+ *     is searched for here, and its search is never cancelled. */
 
 static int yielding(const host_t *h, long now) { return now < h->yield_until; }
 
@@ -1424,7 +1428,7 @@ static int stand_aside(host_t *h, long ms, host_system_news why)
     long now = now_ms();
     int i;
 
-    if (!h->hci.ops->yield || h->dead || h->rescue) return 0;
+    if (!h->hci.ops->yield || h->dead) return 0;
     for (i = 0; i < HOST_MAX_PADS; i++)
         if (h->links[i].used && (!h->links[i].ready || h->links[i].off_at)) return 0;   /* not while linking one */
     stop_inquiry(h);
@@ -1445,6 +1449,23 @@ static void system_pairs(host_t *h, const char *how)
     log_show("system pairing (%s): standing aside for %d s", how, T_ASIDE_PAIRING / 1000);
 }
 
+static void hold_data(host_t *h, long until)
+{
+    int i;
+
+    h->acl_hold_at = 0;
+    h->acl_hold_until = until;
+    for (i = 0; i < HOST_MAX_PADS; i++) {       /* nothing stays pressed meanwhile */
+        link_t *l = &h->links[i];
+        pad_state idle = l->st;
+        if (!l->used || !l->ready || !l->announced || !h->ev.on_state) continue;
+        idle.buttons = idle.half_buttons = 0;
+        idle.half_rail = idle.l2 = idle.r2 = 0;
+        idle.lx = idle.ly = idle.rx = idle.ry = idle.half_x = idle.half_y = 128;
+        h->ev.on_state(h->ev.ud, i, &idle);
+    }
+}
+
 /* A packet of a link of the system's came here. */
 static void system_data(host_t *h, unsigned handle, long now)
 {
@@ -1463,22 +1484,61 @@ static void system_data(host_t *h, unsigned handle, long now)
     h->sys_link[k].handle = handle;
     h->sys_link[k].since = h->sys_link[k].seen = now;
     log_show("data of the PS5's own link %#05x came here", handle);
+    if (now < h->acl_since + T_ACL_SETTLED || now < h->acl_hold_until + T_ACL_SETTLED) return;     /* no new one */
+    if (stand_aside(h, T_LINK_HOLD, SYSTEM_LINK)) hold_data(h, now + T_LINK_HOLD);
 }
 
-/* How many reads of data to keep: all while a pad of ours is set up, few next to
+void host_system_has_pad(host_t *h)
+{
+    long until = now_ms() + T_ACL_ADDED;
+
+    log_show("the PS5 has a new controller");
+    h->acl_hold_at = 0;
+    if (h->acl_hold_until > until) h->acl_hold_until = until;
+}
+
+void host_system_leaves_pad(host_t *h)
+{
+    if (h->reads_now > 0 && !yielding(h, now_ms()) && stand_aside(h, T_LEAVING, SYSTEM_LEAVING))
+        log_line("the PS5 disconnects a controller of its own: its events are left to it");
+}
+
+/* How many reads of data to keep: many while a pad of ours is set up, few next to
  * a connected one of the system's, so that both get enough of theirs. */
-static int data_reads(const host_t *h, long now)
+static int data_reads(host_t *h, long now)
 {
     int i, used = 0, linking = 0, shared = 0;
 
     for (i = 0; i < HOST_MAX_PADS; i++) {
-        used |= h->links[i].used;
-        linking |= h->links[i].used && !h->links[i].ready;
+        const link_t *l = &h->links[i];
+        used |= l->used && !l->off_at && !l->disconnecting;
+        linking |= l->used && !l->ready;
     }
+    if (!used) {
+        h->acl_since = h->acl_hold_at = 0;
+        return 0;
+    }
+    if (!h->acl_since) h->acl_since = now;
+    if (h->acl_hold_at && now >= h->acl_hold_at) {
+        log_show("the DualSense should call again now: our controllers pause");
+        hold_data(h, now + T_CALL_HOLD);
+    }
+    if (now < h->acl_hold_until) return 0;
     for (i = 0; i < 4; i++)
         shared |= h->sys_link[i].seen && now - h->sys_link[i].seen < T_ACL_KNOWN &&
                   h->sys_link[i].seen - h->sys_link[i].since > T_ACL_STEADY;
-    return !used ? 0 : shared && !linking ? ACL_READS_SHARED : HOST_ACL_READS;
+    return linking ? HOST_ACL_READS : shared ? ACL_READS_SHARED : ACL_READS_STEADY;
+}
+
+/* Lets the pending reads of data finish by the input that still comes. To be
+ * called before the last pad is switched off: later nothing would finish them. */
+static void finish_data(host_t *h, int ms)
+{
+    long deadline = now_ms() + ms;
+
+    if (!h->hci.ops->acl_reads || !h->hci.ops->acl_pending) return;
+    h->hci.ops->acl_reads(h->hci.ctx, 0);
+    while (!h->dead && h->hci.ops->acl_pending(h->hci.ctx) > 0 && now_ms() < deadline) pump(h, 2);
 }
 
 /* Test versions: the system's events that were read here, never their contents
@@ -1531,28 +1591,9 @@ static int inquiry_valid(const unsigned char *ev, int len)
     return 1;
 }
 
-/* ---- the system's own controllers (AnyController) -----------------------------
- *
- * The DualSense lives on this same chip, and each event goes to one reader
- * only. If its Disconnection Complete is read here, the system goes on
- * believing it is connected: every later call of that DualSense is ignored and
- * it blinks blue until the console restarts.
- *
- * Mostly this is avoided: event reads are kept only while something of ours
- * needs them (see reads_wanted()). When it happens all the same, nothing can
- * hand the event back, but the chip can be made to send it again: the next
- * call of that controller is accepted here and ended again with all our reads
- * stopped, so that the system reads its Disconnection Complete. This relies on
- * the chip giving the new link the handle just freed, as chips that hand out
- * the lowest free one do; the log says whether it did. Not confirmed on a
- * console yet. */
-
-static int ghosts(const host_t *h)
-{
-    return h->ghost[0] || h->ghost[1] || h->ghost[2] || h->ghost[3];
-}
-
-static void ghost_note(host_t *h, unsigned handle)
+/* The end of a link that is not ours was read here: the system goes on believing
+ * that this controller is connected. Nothing can hand the event back. */
+static void system_lost_end(host_t *h, unsigned handle)
 {
     int i;
 
@@ -1561,85 +1602,7 @@ static void ghost_note(host_t *h, unsigned handle)
             h->own_gone[i] = 0;
             if (now_ms() - h->own_gone_at[i] < T_OWN_LATE) return;
         }
-    for (i = 0; i < 4; i++)
-        if (h->ghost[i] == handle + 1) return;
-    for (i = 0; i < 3 && h->ghost[i]; i++) { }
-    h->ghost[i] = handle + 1;
-    h->rescue_tries = 0;
-    log_line("system: the end of its link %#05x was read here; its controller will be freed when it calls", handle);
-}
-
-/* A game controller that is not ours calls: is the system going to ignore it?
- * Yes if it missed the end of a link, or if it was already left alone with this
- * caller for a whole pause and the caller is still trying. */
-static int rescue_wanted(const host_t *h, const unsigned char *addr, const unsigned char *cod)
-{
-    long now = now_ms();
-    int i, unanswered;
-
-    if (h->rescue || h->rescue_tries >= RESCUE_TRIES || !h->hci.ops->yield) return 0;
-    if (!profile_class_is_gamepad((uint32_t)cod[0] | (uint32_t)cod[1] << 8 | (uint32_t)cod[2] << 16)) return 0;
-    for (i = 0; i < HOST_MAX_PADS; i++) {
-        const link_t *l = &h->links[i];
-        int k;
-        if (l->used && !l->ready) return 0;
-        /* A pad of ours was given that handle meanwhile: the call would get
-         * another one, and nothing be gained, until that pad leaves. */
-        for (k = 0; k < 4; k++)
-            if (l->used && h->ghost[k] == l->handle + 1) return 0;
-    }
-    unanswered = h->left_at && memcmp(h->left_addr, addr, 6) == 0 &&
-                 now - h->left_at >= T_YIELD && now - h->left_at < 4 * T_YIELD;
-    return ghosts(h) || unanswered;
-}
-
-static void rescue_take(host_t *h, const unsigned char *addr)
-{
-    unsigned char p[7];
-
-    memcpy(p, addr, 6);
-    p[6] = 0x01;                        /* no role switch: the link only lives for a moment */
-    log_line("system: %s is calling and the system would not answer; taking the call to free it", addr_str(addr));
-    stop_inquiry(h);
-    le_scan_stop(h);
-    h->pair_until = now_ms();
-    if (!send_cmd(h, OP_ACCEPT_CONNECTION, p, 7)) return;
-    memcpy(h->rescue_addr, addr, 6);
-    h->rescue = 1;
-    h->rescue_at = now_ms();
-    h->rescue_tries++;
-}
-
-static void rescue_end(host_t *h, int status, unsigned handle)
-{
-    unsigned char p[3];
-    int i, matched = 0, known = ghosts(h);
-
-    h->rescue = 0;
-    if (status != 0) {
-        log_line("system: that call did not connect (status %#04x)", status);
-        return;
-    }
-    /* Our reads stop first, and stay stopped for the controller's next call:
-     * from here on every event is the system's. The command goes straight to
-     * the transport, as send_cmd() would open the reads again. */
-    reads_for(h, 0);
-    h->yield_until = now_ms() + T_YIELD;
-    h->left_at = 0;
-    h->hci.ops->yield(h->hci.ctx, T_YIELD);
-    put16(p, handle);
-    p[2] = 0x13;
-    h->hci.ops->cmd(h->hci.ctx, OP_DISCONNECT, p, 3);
-    for (i = 0; i < 4; i++)
-        if (h->ghost[i] == handle + 1) {
-            h->ghost[i] = 0;
-            matched = 1;
-        }
-    log_line("system: link %#05x ended with our reads stopped (%s)", handle,
-             matched ? "the one it was missing" : known ? "NOT the one it was missing" : "a guess: we never saw it end");
-    if (matched) h->rescue_tries = 0;
-    else if (h->rescue_tries >= RESCUE_TRIES) memset(h->ghost, 0, sizeof h->ghost);
-    if ((matched || !known) && h->ev.on_system_pad_freed) h->ev.on_system_pad_freed(h->ev.ud);
+    log_show("the end of the PS5's own link %#05x was read here", handle);
 }
 
 static void on_event(host_t *h, const unsigned char *ev, int len)
@@ -1706,20 +1669,6 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
                 break;
             }
             if (!r && !link_by_addr(h, ev + 2)) {
-                int k, linked = 0;
-                for (k = 0; k < HOST_MAX_PADS; k++) linked |= h->links[k].used;
-                if (linked && profile_class_is_gamepad((uint32_t)ev[8] | (uint32_t)ev[9] << 8 | (uint32_t)ev[10] << 16)) {
-                    memcpy(p, ev + 2, 6);
-                    p[6] = 0x0D;
-                    send_cmd(h, OP_REJECT_CONNECTION, p, 7);
-                    log_show("%s calls the PS5, next to controllers of ours: turned down", addr_str(ev + 2));
-                    if (h->ev.on_system) h->ev.on_system(h->ev.ud, SYSTEM_CALL_REFUSED);
-                    break;
-                }
-                if (rescue_wanted(h, ev + 2, ev + 8)) {
-                    rescue_take(h, ev + 2);
-                    break;
-                }
                 /* Somebody that is not a paired pad is paging this controller:
                  * usually a DualSense reconnecting to the console, which uses
                  * this controller for that. It is the system's to answer, so it
@@ -1738,8 +1687,7 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
                  * next attempt (about 22 s later). Not while one of our pads
                  * is being linked; once the pause ends, the next call starts another. */
                 if (!yielding(h, now_ms()) && stand_aside(h, T_YIELD, SYSTEM_CALL_LEFT)) {
-                    memcpy(h->left_addr, ev + 2, 6);
-                    h->left_at = now_ms();
+                    if (h->acl_since) h->acl_hold_at = now_ms() + T_CALL_AGAIN;
                     log_show("%s calls the PS5, not us: standing aside for %d s", addr_str(ev + 2), T_YIELD / 1000);
                 }
                 break;
@@ -1773,10 +1721,6 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
         break;
 
     case 0x03:  /* Connection Complete: status, handle, addr, type, enc */
-        if (len >= 13 && h->rescue && memcmp(ev + 5, h->rescue_addr, 6) == 0) {
-            rescue_end(h, ev[2], le16(ev + 3) & 0x0FFF);
-            break;
-        }
         if (len < 13 || !(l = link_by_addr(h, ev + 5)) || l->connected) break;
         if (ev[2] != 0) {
             log_line("%s: connection failed (status %#04x)", pad_label(l), ev[2]);
@@ -1805,7 +1749,7 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
     case 0x05:  /* Disconnection Complete: status, handle, reason */
         if (len < 6) break;
         if (!(l = link_by_handle(h, le16(ev + 3)))) {
-            if (ev[2] == 0) ghost_note(h, le16(ev + 3) & 0x0FFF);
+            if (ev[2] == 0) system_lost_end(h, le16(ev + 3) & 0x0FFF);
             break;
         }
         log_line("%s: disconnected (reason %#04x)", pad_label(l), ev[5]);
@@ -2368,8 +2312,7 @@ static int reads_wanted(host_t *h, long now)
 {
     int i;
 
-    if (pairing_busy(h, now) || now < h->full_reads_until || h->rescue || h->inquiring || h->le_scanning) return 1;
-    if (ghosts(h) && h->rescue_tries < RESCUE_TRIES) return 1;      /* to see it call */
+    if (pairing_busy(h, now) || now < h->full_reads_until || h->inquiring || h->le_scanning) return 1;
     for (i = 0; i < HOST_MAX_PADS; i++)
         if (h->links[i].used && (!h->links[i].ready || h->links[i].disconnecting || h->links[i].off_at)) return 1;
     if (h->away_since && now - h->away_since < T_AWAY_CLASSIC) {
@@ -2383,7 +2326,7 @@ int host_search(host_t *h, int ms)
 {
     long now = now_ms();
 
-    if (h->dead || h->rescue || pairing_busy(h, now) || yielding(h, now)) return 0;
+    if (h->dead || pairing_busy(h, now) || yielding(h, now)) return 0;
     h->collision_blocked = 0;
     h->turned_down = 0;
     h->fresh_left = FRESH_LINK_TRIES;
@@ -2405,22 +2348,22 @@ void host_poll(host_t *h, int timeout_ms)
     /* Event reads: all of them while pairing or waiting for a reply, none
      * while idle. */
     if (!h->dead) {
-        if (h->rescue && now - h->rescue_at > T_RESCUE) {
-            log_line("system: no word of the call taken for it");
-            h->rescue = 0;
-        }
         if (reads_wanted(h, now)) reads_full(h);
         else reads_for(h, 0);
         if (h->hci.ops->acl_reads) h->hci.ops->acl_reads(h->hci.ctx, data_reads(h, now));
         now = now_ms();
     }
-    /* The radio is kept light for as long as Bluetooth is open, rather than
-     * changed back and forth around each search: with the system's heavy page
-     * scan a connected pad gets few slots, and lags. First of all, so that what
-     * follows sees any event its replies brought. */
+    /* The radio is kept light while pads of ours are connected or may come,
+     * rather than changed back and forth around each search: with the system's
+     * heavy page scan a connected pad gets few slots, and lags. The rest of the
+     * time the system has its own setting. First of all, so that what follows
+     * sees any event its replies brought. */
     if (!h->dead && !yielding(h, now) && now >= h->ps_check_at) {
-        h->ps_check_at = now + (pairing_busy(h, now) ? T_PS_CHECK : T_PS_CHECK_IDLE);
-        page_scan_for_pairing(h);
+        int light = now - h->opened_at < T_AWAY_CLASSIC || (h->away_since && now - h->away_since < T_AWAY_CLASSIC);
+        for (i = 0; i < HOST_MAX_PADS; i++) light |= h->links[i].used;
+        h->ps_check_at = now + (light && pairing_busy(h, now) ? T_PS_CHECK : T_PS_CHECK_IDLE);
+        if (light) page_scan_for_pairing(h);
+        else page_scan_restore(h);
         now = now_ms();
     }
     for (i = 0; i < HOST_MAX_PADS; i++) {
@@ -2493,7 +2436,7 @@ void host_power_off(host_t *h, int slot)
 {
     unsigned char buf[32];
     link_t *l;
-    int n = 0;
+    int i, n = 0, others = 0;
 
     if (slot < 0 || slot >= HOST_MAX_PADS) return;
     l = &h->links[slot];
@@ -2503,6 +2446,10 @@ void host_power_off(host_t *h, int slot)
     h->pair_until = now_ms();
     stop_inquiry(h);
     le_scan_stop(h);
+    for (i = 0; i < HOST_MAX_PADS; i++)
+        others |= &h->links[i] != l && h->links[i].used && !h->links[i].off_at && !h->links[i].disconnecting;
+    if (!others) finish_data(h, 60);
+    if (!l->used || l->disconnecting) return;
     if (l->le) {                        /* it may go on advertising for a moment */
         memcpy(h->le_off[h->le_off_next].addr, l->addr, 6);
         h->le_off[h->le_off_next].until = now_ms() + T_LE_OFF;
@@ -2568,7 +2515,7 @@ static int setup(host_t *h)
     unsigned char scan[1];
 
     h->scan_orig = h->scan_set = -1;
-    h->reads_now = HOST_EV_READS;
+    h->reads_now = 0;
     if (h->hci.ops->event_len) h->hci.ops->event_len(h->hci.ctx, HCI_PKT_MAX);
     if (!hci_sync(h, OP_READ_BUFFER_SIZE, NULL, 0) || h->cc_len < 13) return 0;
     h->acl_mtu = le16(h->cc + 6);
@@ -2633,7 +2580,7 @@ host_t *host_open(hci_t hci, const char *db_path, const host_events *ev)
     db_load(h);
     ban_load(h);
     if (h->ndb) h->away_since = now_ms();       /* AnyController: they may call at any moment */
-    h->last_rx = now_ms();
+    h->last_rx = h->opened_at = now_ms();
     if (!setup(h)) {
         free(h);
         return NULL;

@@ -32,10 +32,25 @@ static const char *const k_nodes[] = { "/dev/ugen0.2", "/dev/ugen0.3", "/dev/uge
 #define MPS_EVENTS_DEFAULT  16
 
 /* Reads kept pending to win packets from the system's driver. The kernel
- * caps the transfers one process may have open (around 65), so events get
- * buffers sized for the largest event and ACL reads take the rest. */
-#define N_EVENT_RD  40
+ * caps the transfers one process may have open (around 65).
+ *
+ * AnyController: a read that was started is NEVER cancelled. All reads of an
+ * endpoint share one queue in the kernel, the system driver's too, and to take
+ * one out the USB host controller driver resets the endpoint and fails every
+ * read that is queued in the hardware ("nuke remaining buffered transfers" in
+ * FreeBSD's xhci_configure_msg()). The system's driver does not get over that:
+ * from then on it hears nothing its controllers send, a DualSense that connects
+ * is an "unknown device", and only a restart helps. Measured by BlueV on this
+ * chip: 1 event read (never the one in the hardware) does no harm, 4 do, and so
+ * does a single ACL read, even if they never receive a packet.
+ * So a read that is not wanted any more is left to finish: ACL reads by the
+ * input of our pads, event reads by the replies to harmless commands. */
+#define N_EVENT_RD  24
 #define N_ACL_RD    20
+#define T_DRAIN_REPLY 8         /* ms to wait for one of those replies: the system may get it */
+#define DRAIN_TRIES 120
+#define T_CLOSE     200         /* ms to finish them at the end */
+#define OP_READ_BUFFER_SIZE 0x1005
 #define ACL_BUF     HCI_PKT_MAX
 
 #define X_ACL_OUT   (N_EVENT_RD + N_ACL_RD)
@@ -77,6 +92,10 @@ typedef struct {
 
     char node[16];                  /* the device node in use */
 
+    unsigned ev_done;               /* event reads that finished */
+    unsigned drain_seen;            /* ... when the last drain command was sent */
+    long t_drain;
+    int drain_tries;
     int vendor;                     /* USB vendor id of the chip, 0: not known */
 } usb_ctx;
 
@@ -211,6 +230,7 @@ static int reap(usb_ctx *c)
             }
             continue;
         }
+        if (done.ep_index < N_EVENT_RD) c->ev_done++;
         if (c->ep[done.ep_index].status == 0 && c->ep[done.ep_index].aFrames) split_read(c, done.ep_index);
     }
     return any;
@@ -290,19 +310,6 @@ static int op_acl_send(void *ctx, const unsigned char *pkt, int len)
         reap(c);
         if (!c->busy[c->out_idx]) break;
         if (now_ms() >= deadline) {
-            /* The write never finished: the chip may take ACL on its other
-             * bulk OUT endpoint. Try it once, and say so. */
-            if (c->out_idx == X_ACL_OUT && c->out2_open) {
-                struct usb_fs_stop st;
-
-                memset(&st, 0, sizeof st);
-                st.ep_index = (uint8_t)X_ACL_OUT;
-                ioctl(c->fd, USB_FS_STOP, &st);
-                c->busy[X_ACL_OUT] = 0;
-                c->out_idx = X_ACL_OUT2;
-                log_line("usb: ACL out %#x never finished; switching to %#x", c->ep_acl_out, c->ep_acl_out2);
-                break;
-            }
             log_line("usb: ACL out still busy");
             return 0;
         }
@@ -310,6 +317,37 @@ static int op_acl_send(void *ctx, const unsigned char *pkt, int len)
     }
     memcpy(c->buf[c->out_idx], pkt, (size_t)len);
     return xfer_start(c, c->out_idx, len);
+}
+
+/* How many of the n reads from `first` on are pending. */
+static int pending(const usb_ctx *c, int first, int n)
+{
+    int i, k = 0;
+
+    for (i = 0; i < n; i++) k += c->busy[first + i] != 0;
+    return k;
+}
+
+/* Finishes event reads that are not wanted any more: a command that changes
+ * nothing, whose reply takes one of them, and the next when that has come. */
+static void drain_events(usb_ctx *c)
+{
+    long now = now_ms();
+
+    if ((c->ev_want > 0 && now >= c->yield_until) || !pending(c, 0, c->n_event)) {
+        c->drain_tries = 0;
+        return;
+    }
+    if (c->drain_tries && c->ev_done == c->drain_seen && now - c->t_drain < T_DRAIN_REPLY) return;
+    if (c->drain_tries >= DRAIN_TRIES) {
+        if (c->drain_tries++ == DRAIN_TRIES)
+            log_line("usb: %d event reads could not be finished", pending(c, 0, c->n_event));
+        return;
+    }
+    c->drain_tries++;
+    c->drain_seen = c->ev_done;
+    c->t_drain = now;
+    op_cmd(c, OP_READ_BUFFER_SIZE, NULL, 0);
 }
 
 static int op_pump(void *ctx, int timeout_ms)
@@ -324,52 +362,30 @@ static int op_pump(void *ctx, int timeout_ms)
         if (c->dead) return -1;
         keep_reads_pending(c);
         any = reap(c);
+        drain_events(c);
         if (c->events.count || c->acl.count) return 1;
         if (any) continue;
         left = deadline - now_ms();
         if (left <= 0) return 0;
         /* With no read pending, nothing can come. */
-        usleep(c->ev_want || c->acl_want ? 1000 : (useconds_t)left * 1000);
+        usleep(pending(c, 0, N_EVENT_RD + N_ACL_RD) ? 1000 : (useconds_t)left * 1000);
     }
 }
 
+/* For the reads started from now on. */
 static void op_event_len(void *ctx, int n)
 {
     usb_ctx *c = ctx;
-    struct usb_fs_stop st;
-    int i;
 
-    if (n < 8) n = 8;
-    if (n > ACL_BUF) n = ACL_BUF;
-    if (n == c->ev_len) return;
-    c->ev_len = n;
-    for (i = 0; i < c->n_event; i++) {         /* started again with the new length */
-        if (!c->busy[i]) continue;
-        memset(&st, 0, sizeof st);
-        st.ep_index = (uint8_t)i;
-        ioctl(c->fd, USB_FS_STOP, &st);
-    }
-    reap(c);
-    log_line("usb: event reads of %d bytes", n);
+    c->ev_len = n < 8 ? 8 : n > ACL_BUF ? ACL_BUF : n;
+    log_line("usb: event reads of %d bytes", c->ev_len);
 }
 
 static void op_event_reads(void *ctx, int n)
 {
     usb_ctx *c = ctx;
-    struct usb_fs_stop st;
-    int i;
 
-    if (n < 0) n = 0;
-    if (n > N_EVENT_RD) n = N_EVENT_RD;
-    if (n == c->ev_want) return;
-    c->ev_want = n;
-    for (i = n; i < c->n_event; i++) {
-        if (!c->busy[i]) continue;
-        memset(&st, 0, sizeof st);
-        st.ep_index = (uint8_t)i;
-        ioctl(c->fd, USB_FS_STOP, &st);
-    }
-    reap(c);
+    c->ev_want = n < 0 ? 0 : n > N_EVENT_RD ? N_EVENT_RD : n;
     keep_reads_pending(c);              /* AnyController: queued before the command they are for */
 }
 
@@ -377,41 +393,26 @@ static void op_event_reads(void *ctx, int n)
 static void op_acl_reads(void *ctx, int n)
 {
     usb_ctx *c = ctx;
-    struct usb_fs_stop st;
-    int i;
 
-    if (n < 0) n = 0;
-    if (n > N_ACL_RD) n = N_ACL_RD;
-    if (n == c->acl_want) return;
-    c->acl_want = n;
-    for (i = n; i < c->n_acl; i++) {
-        if (!c->busy[N_EVENT_RD + i]) continue;
-        memset(&st, 0, sizeof st);
-        st.ep_index = (uint8_t)(N_EVENT_RD + i);
-        ioctl(c->fd, USB_FS_STOP, &st);
-    }
-    reap(c);
+    c->acl_want = n < 0 ? 0 : n > N_ACL_RD ? N_ACL_RD : n;
     keep_reads_pending(c);
 }
 
-/* Leaves the events to the system's driver for a while: our pending event
- * reads are stopped and not renewed until then, so the system's own read is
- * the only one in line (a DualSense reconnecting to the console pages this
- * controller, and only the system can answer it). */
+static int op_acl_pending(void *ctx)
+{
+    usb_ctx *c = ctx;
+
+    return pending(c, N_EVENT_RD, c->n_acl);
+}
+
+/* Leaves the events to the system's driver for a while: ours are not renewed
+ * until then, and those pending are finished (a DualSense reconnecting to the
+ * console pages this controller, and only the system can answer it). */
 static void op_yield(void *ctx, int ms)
 {
     usb_ctx *c = ctx;
-    struct usb_fs_stop st;
-    int i;
 
     c->yield_until = now_ms() + ms;
-    for (i = 0; i < c->n_event; i++) {
-        if (!c->busy[i]) continue;
-        memset(&st, 0, sizeof st);
-        st.ep_index = (uint8_t)i;
-        ioctl(c->fd, USB_FS_STOP, &st);
-    }
-    reap(c);
     log_line("usb: event reads left to the system for %d ms", ms);
 }
 
@@ -429,21 +430,19 @@ static void op_close(void *ctx)
 {
     usb_ctx *c = ctx;
     struct usb_fs_uninit un;
+    long deadline;
 
     if (c->fd < 0) return;
-    {
-        /* Stop every pending transfer first, so that releasing them cannot
-         * wait on reads that would only finish with more traffic. */
-        struct usb_fs_stop st;
-        int i;
-        for (i = 0; i < N_XFER; i++) {
-            if (!c->busy[i]) continue;
-            memset(&st, 0, sizeof st);
-            st.ep_index = (uint8_t)i;
-            ioctl(c->fd, USB_FS_STOP, &st);
-            c->busy[i] = 0;
-        }
+    /* Closing cancels what is pending (see N_EVENT_RD), so it is finished first. */
+    c->ev_want = c->acl_want = 0;
+    for (deadline = now_ms() + T_CLOSE; !c->dead && now_ms() < deadline && pending(c, 0, N_EVENT_RD + N_ACL_RD);) {
+        reap(c);
+        drain_events(c);
+        c->events.count = c->acl.count = 0;
+        usleep(500);
+        if (!pending(c, 0, N_EVENT_RD) && now_ms() > deadline - T_CLOSE / 2) break;     /* no more ACL to come */
     }
+    log_line("usb: closed with %d event and %d ACL reads pending", pending(c, 0, N_EVENT_RD), pending(c, N_EVENT_RD, N_ACL_RD));
     memset(&un, 0, sizeof un);
     ioctl(c->fd, USB_FS_UNINIT, &un);
     close(c->fd);
@@ -496,7 +495,7 @@ static int op_chip_vendor(void *ctx) { return ((usb_ctx *)ctx)->vendor; }
 
 static const hci_ops k_usb_ops = {
     op_cmd, op_acl_send, op_pump, op_next_event, op_next_acl, op_close, op_yield, op_missing_reads,
-    op_event_reads, op_acl_reads, op_event_len, op_chip_vendor,
+    op_event_reads, op_acl_reads, op_acl_pending, op_event_len, op_chip_vendor,
 };
 
 /* Opens one device node and reads its device descriptor. */
@@ -579,8 +578,7 @@ int hci_usb_open(hci_t *out)
      * events, the system's stack included. ACL goes to the other one (0x02)
      * from the start; 0x01 only if there is no other. */
     if (c->out2_open) c->out_idx = X_ACL_OUT2;
-    c->ev_want = N_EVENT_RD;
-    c->acl_want = N_ACL_RD;
+    c->ev_want = c->acl_want = 0;       /* none until they are needed */
     c->ev_len = c->ev_read_len;
     for (c->n_event = 0; c->n_event < N_EVENT_RD; c->n_event++)
         if (!xfer_open(c, c->n_event, c->ep_events, ACL_BUF)) break;
@@ -591,7 +589,7 @@ int hci_usb_open(hci_t *out)
         return 0;
     }
 
-    log_line("usb: controller open beside the system: %d event reads, %d ACL reads",
+    log_line("usb: controller open beside the system: up to %d event reads, %d ACL reads",
              c->n_event, c->n_acl);
     out->ops = &k_usb_ops;
     out->ctx = c;

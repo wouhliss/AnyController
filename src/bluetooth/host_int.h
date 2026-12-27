@@ -72,8 +72,14 @@
 #define T_INTR_AFTER     500    /* interrupt channel after control */
 #define T_CONN_TIMEOUT 20000    /* paging a pad */
 #define T_SETUP_TIMEOUT 15000   /* connection to ready */
-#define T_YIELD         30000   /* events left to the system after a call that is not ours: longer than a
-                                 * DualSense's ~20 s between attempts, so its next one reaches the system */
+#define T_YIELD         45000   /* events left to the system after a call that is not ours: longer than two
+                                 * of a DualSense's attempts, some 20 s apart, so its next one reaches the system */
+#define T_LEAVING        5000   /* ... and while the PS5 disconnects one of its controllers */
+#define T_CALL_AGAIN    15000   /* that next attempt comes 18 to 22 s after the first: our pads pause */
+#define T_CALL_HOLD     16000   /* ... from before to after it, for the system to get all of its data */
+#define T_LINK_HOLD     26000   /* the same after data of a new link came here: that attempt is lost */
+#define T_ACL_ADDED      1500   /* the pause ends this long after the PS5 has the controller */
+#define T_ACL_SETTLED    3000   /* links seen this soon after our reads began were there before */
 #define T_ASIDE_PAIRING 60000   /* AnyController: ... and while a controller is paired with the system */
 #define T_ASIDE_GAP     10000   /* between two of those, so that ours are looked for now and then */
 #define T_INQ_STRAY      3000   /* results of our own search still come this long after its end */
@@ -106,8 +112,8 @@
 #define PS_PAIR_WINDOW   0x0012 /* ...for 11.25 ms, the system's own light window */
 #define INQUIRY_LEN         8   /* in units of 1.28 s */
 #define T_PS_CHECK       3000   /* while pairing, how often the page scan is looked at again */
-#define HOST_EV_READS      40   /* event reads the USB transport keeps (all of them) */
-#define T_PS_CHECK_IDLE  30000  /* with pads connected and no pairing, how often the page scan is looked at */
+#define HOST_EV_READS      24   /* event reads the USB transport keeps (all of them) */
+#define T_PS_CHECK_IDLE 120000  /* with pads connected and no pairing, how often the page scan is looked at */
 #define TURNDOWN_TRIES      3   /* calls of the pad itself turned down in one search, to call it instead */
 #define T_TURNDOWN_WAIT  2000   /* between turning its call down and calling it (0.6.19: 700 was too soon for the 8BitDo) */
 #define FRESH_LINK_TRIES    1   /* links dropped and made again in one search when the pad has no resources for a channel */
@@ -118,7 +124,8 @@
 #define T_RESTORE        250    /* AnyController: kept for the chip's settings when the payload stops */
 #define T_OFF_LOST      2000    /* ... and its Disconnection Complete this long to arrive */
 #define T_FULL_READS     500    /* AnyController: all event reads are kept this long after a command */
-#define HOST_ACL_READS     20
+#define HOST_ACL_READS     20   /* while a pad of ours is set up */
+#define ACL_READS_STEADY    4   /* ... and once all of them are */
 #define T_SILENT_STREAM  800    /* AnyController: a pad that streams all the time went silent: is its link up? */
 #define T_SILENT        3000    /* ... and one that only reports changes */
 #define T_AWAY_CLASSIC 600000   /* a paired pad switched off is waited for this long (it can still be paired anew) */
@@ -134,8 +141,6 @@
 #define T_LE_OFF_DONE    1500   /* the same for one that did switch off: a button brings it back at once */
 #define T_AWAY_LE_SLOW 600000   /* a Switch 2 pad is waited for this long, after T_AWAY_LE with little air time */
 #define T_OWN_LATE      10000   /* the end of a link of ours, already given up on, may still come */
-#define T_RESCUE        10000   /* a call taken for the system must connect within this */
-#define RESCUE_TRIES        3
 #define T_PROBE_WAIT    2000    /* between probes */
 #define PROBE_TRIES        3
 
@@ -360,6 +365,10 @@ struct host {
     long inq_ours_until;            /* inquiry results that come later are the system's */
     int inq_fresh;                  /* none of ours was going on when this one was started */
     struct { unsigned handle; long since, seen; } sys_link[4];     /* links of the system's that sent data */
+    long opened_at;
+    long acl_since;                 /* since when data is read: a pad of ours is linked */
+    long acl_hold_at;               /* a call missed by the system is expected again then, 0: none */
+    long acl_hold_until;
     int inquiring;
     unsigned char defer_rec[14];    /* a pad found whose extended answer came empty (cut short) */
     long defer_at;                  /* since when it waits for a complete one; 0: none */
@@ -391,14 +400,6 @@ struct host {
     unsigned own_gone[4];       /* handles of our links that ended, + 1 */
     long own_gone_at[4];
     int own_gone_next;
-    unsigned ghost[4];          /* handles of the system's links whose end we read, + 1: it still
-                                 * believes they are up, and will not take that controller back */
-    int rescue;                 /* a call of such a controller was taken, to end it again */
-    unsigned char rescue_addr[6];
-    long rescue_at;
-    int rescue_tries;
-    unsigned char left_addr[6]; /* the last call left to the system, */
-    long left_at;               /* ... and when; 0: none */
     struct {                    /* LE pads just switched off: not taken back at once */
         unsigned char addr[6];
         long until, since;

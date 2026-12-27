@@ -269,6 +269,14 @@ static bool read_news(ConsoleNews *news, uint32_t *row_id)
     return says_gone(line);
 }
 
+static bool names_any(const char *s, const uint32_t *devices, int n)
+{
+    for (int i = 0; i < n; i++)
+        if (names(s, devices[i]))
+            return true;
+    return false;
+}
+
 bool console_log_next(const uint32_t *devices, int n, ConsoleNews *news)
 {
     if (!open_log())
@@ -280,6 +288,14 @@ bool console_log_next(const uint32_t *devices, int n, ConsoleNews *news)
         if (strstr(line, "[AnyController]"))
             continue;
         copy_line();
+        if ((strstr(line, "SCE_MBUS_EVENT_DEVICE_ADDED") || strstr(line, "sceMbusDisconnectDevice(")) &&
+            !names_any(line, devices, n)) {
+            const char *id = strstr(line, "0x");
+            news->event = strstr(line, "ADDED") ? CONSOLE_ADDED : CONSOLE_LEAVING;
+            news->device = id ? (uint32_t)strtoull(id, NULL, 16) : 0;
+            news->user = 0;
+            return true;
+        }
         if (strstr(line, "SCE_MBUS_EVENT_BT_UNKNOWN_DEVICE")) {
             news->event = CONSOLE_UNKNOWN;
             news->device = 0;

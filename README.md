@@ -27,11 +27,11 @@ Use non-PlayStation controllers on a jailbroken PS5. AnyController is an ELF pay
 | Other XInput controllers and dongles, any brand | USB | Not tested yet |
 | Xbox One and Xbox Series controllers | USB cable | Not tested yet |
 | DualShock 4 | USB or Bluetooth | Not tested yet |
-| [Further DualSense controllers](#more-dualsense-controllers) | Bluetooth | Not tested yet |
+| [DualSense, through AnyController](#dualsense-controllers-next-to-it) | Bluetooth | Not tested yet |
 | Other HID gamepads | USB or Bluetooth | Not tested yet |
 | Xbox, 8BitDo and [others](https://github.com/andrescera/WhateverPad/blob/main/COMPATIBILITY.md) | Bluetooth | Not tested yet |
 
-On USB, the PS5's own controllers are never touched: DualSense, pads licensed for PlayStation, wheels and flight sticks. Over Bluetooth, a DualSense is only used if you put it [in pairing mode](#more-dualsense-controllers).
+On USB, the PS5's own controllers are never touched: DualSense, pads licensed for PlayStation, wheels and flight sticks. Over Bluetooth, a DualSense is only used if you put it [in pairing mode](#dualsense-controllers-next-to-it).
 
 Up to 4 controllers can be connected at once. Each one becomes its own DualSense, so local co-op works alongside a real DualSense.
 
@@ -98,14 +98,17 @@ Joy-Con 2 and the Switch 2 Pro Controller connect over Bluetooth only; a cable j
 
 **Pairing one with the PS5 takes it off your Switch 2.** The controller remembers whose it is. To use it with the Switch 2 again, attach it to the console, or for the Pro Controller connect its cable. **Paired once, a button press reconnects it**, for 10 minutes after it was switched off, the payload was sent or the PS5 woke up. After that it is only noticed now and then, so it can take a few presses. It stays paired when the payload is sent again.
 
-### More DualSense controllers
+### DualSense controllers next to it
 
-The PS5's first DualSense seems to have a Bluetooth radio of its own. Further ones share the other radio with your Nintendo and other Bluetooth controllers, and the PS5 can't connect them while AnyController uses it. There are two ways:
+A DualSense is paired and connected as usual, by cable or from the PS5's settings, also while AnyController runs. Both use the same Bluetooth chip, so:
 
-- **With AnyController:** hold Create + PS until the DualSense blinks fast. It is paired like any other controller, next to the others, and PS reconnects it. Sticks, buttons, triggers and the touchpad click work. Rumble, adaptive triggers, motion and touch gestures don't.
-- **As a normal DualSense, with everything:** stop AnyController and pair it as usual. If it keeps blinking or won't pair even by cable, the PS5 may believe that it is still connected: turn the console off completely (not rest mode), unplug it for half a minute, and try again before starting AnyController. It connects when no other Bluetooth controller does.
+- If AnyController catches a DualSense's first call, the DualSense connects at its next one, within about 30 seconds.
+- If other Bluetooth controllers are connected at that moment, they pause until the DualSense is there, for up to 25 seconds. A message says so.
+- Up to version 0.5.1-beta.3, AnyController could leave the PS5 unable to hear any DualSense that connected later, even by cable and even after it was stopped. If that happened, turn the console off completely (not rest mode) and on again.
 
-A DualSense that was paired with AnyController goes back to the PS5 when you pair it by cable. To keep AnyController away from one, put its Bluetooth address in `/data/anycontroller/ban.txt`. **Pairing a DualSense with AnyController has not been confirmed on a console yet.**
+**None of this has been confirmed on a console yet.**
+
+If you'd rather have AnyController handle a DualSense, hold Create + PS until it blinks fast. It then works like any other controller here, without rumble, adaptive triggers, motion and touch gestures. Pair it by cable to give it back to the PS5.
 
 ### Test versions
 
@@ -115,7 +118,7 @@ Versions with a suffix, such as `0.5.1-beta.1`, show numbered `[debug …]` mess
 
 The DualSense shares the Bluetooth chip with these controllers. In AnyPad PS5 and projects based on it, a DualSense that switches off can stay blinking blue until the console restarts: the payload reads the "disconnected" event meant for the PS5, which then believes the DualSense is still there.
 
-This fork leaves those events to the PS5 except while it is searching or connecting a controller. If it still reads one, it tries to make the chip send it again the next time the DualSense calls, and asks you to press PS once more. **This has not been confirmed on a console yet.** Until it is, the safe setting is **Settings → System → Power Saving → Set Time Until Controllers Turn Off → Don't Turn Off**.
+This fork leaves those events to the PS5 except while it is searching, connecting a controller, or waiting for one that was switched off in the last 10 minutes. It also lets go of them when the PS5 announces a disconnection. **This has not been confirmed on a console yet.** Until it is, the safe setting is **Settings → System → Power Saving → Set Time Until Controllers Turn Off → Don't Turn Off**.
 
 ## Button mapping
 
@@ -205,6 +208,7 @@ AnyController logs to the kernel log, and what Bluetooth does to `/data/anycontr
 - [switch2_controller_research](https://github.com/ndeadly/switch2_controller_research) by ndeadly: the Switch 2 controller protocol
 - [joy2con](https://github.com/jacc/joy2con) and [joycon2-dongle](https://github.com/MukiEX/joycon2-dongle): how to start Switch 2 controllers
 - [sbihaiko/any-pad](https://github.com/sbihaiko/any-pad) and PS5_DevLoop: how the PS5's log tells who uses which controller
+- [BlueV](https://github.com/0xZ3n0x/BlueV) by 0xZ3n0x: measurements of how reading the chip affects the DualSense, which led to the fix for it
 - [ps5-wireless-pads](https://github.com/AngelLopezTorres/ps5-wireless-pads) and PadBridge PS5: rest-mode handling
 - [ps5-payload-dev](https://github.com/ps5-payload-dev): the payload SDK, ELF loader and klog server
 - [dekuNukem/Nintendo_Switch_Reverse_Engineering](https://github.com/dekuNukem/Nintendo_Switch_Reverse_Engineering): Switch controller protocol

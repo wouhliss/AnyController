@@ -15,9 +15,16 @@
 #include "../bluetooth/util.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/types.h>
+#include <net/if.h>
+#include <net/bpf.h>
 #include <unistd.h>
 
 #define STATE_DIR      "/data/anycontroller"
@@ -44,7 +51,6 @@
  * for ever: a game in progress is never disturbed. */
 #define GROUP_MS             60000
 #define GROUP_EVERY_MS       8000
-#define OFFER_MS             60000  /* the same after a DualSense was told to pair here */
 #define UNTOUCHED_MS         10000
 #define UNTOUCHED_MAX_MS     300000
 
@@ -100,7 +106,6 @@ static bool      failure_notified;
 static long      next_try_ms;
 static long      next_search_ms;
 static long      keen_until_ms;
-static long      offered_until_ms;
 
 typedef struct {
     bool      used;             /* a controller is connected in this slot */
@@ -166,8 +171,23 @@ static void give_vpad(int slot)
     hooks.notify("%s connected as DualSense (Bluetooth)", p->name);
 }
 
+/* Virtual pads that are gone: the PS5's log still speaks of them for a moment. */
+static uint32_t old_vpads[8];
+
+static bool was_ours(uint32_t device)
+{
+    for (size_t i = 0; i < sizeof(old_vpads) / sizeof(old_vpads[0]); i++)
+        if (old_vpads[i] == device)
+            return true;
+    return false;
+}
+
 static void take_vpad(int slot)
 {
+    static unsigned next;
+
+    if (pads[slot].vpad)
+        old_vpads[next++ % (sizeof(old_vpads) / sizeof(old_vpads[0]))] = (uint32_t)pads[slot].vpad->handle;
     vpad_destroy(pads[slot].vpad);
     pads[slot].vpad = NULL;
 }
@@ -432,33 +452,22 @@ static void on_idle(void *ud)
         hooks.idle();
 }
 
-static void on_system_pad_freed(void *ud)
-{
-    (void)ud;
-    hooks.notify("The DualSense was stuck and should be free now. Press its PS button again");
-}
-
-/* A DualSense wants to connect and cannot: it can be paired here. */
-static void offer_pairing(void)
-{
-    static long said;
-    long now = now_ms();
-
-    offered_until_ms = now + OFFER_MS;
-    if (said && now - said < OFFER_MS)
-        return;
-    said = now;
-    hooks.notify("This DualSense cannot connect to the PS5 now. To use it here, hold its Create + PS buttons "
-                 "until it blinks fast");
-}
-
 static void on_system(void *ud, host_system_news what)
 {
     (void)ud;
-    if (what == SYSTEM_CALL_REFUSED)
-        offer_pairing();
-    else if (what == SYSTEM_PAIRING)
+    switch (what) {
+    case SYSTEM_CALL_LEFT:
+        hooks.notify("A DualSense is calling the PS5. It connects within 30 seconds, no need to press anything");
+        break;
+    case SYSTEM_LINK:
+        hooks.notify("A DualSense is connecting: other Bluetooth controllers pause for up to 25 seconds");
+        break;
+    case SYSTEM_PAIRING:
         hooks.notify("The PS5 is searching for controllers: AnyController waits for a minute");
+        break;
+    case SYSTEM_LEAVING:
+        break;
+    }
 }
 
 /* Switches a controller off, both halves of a pair. */
@@ -540,15 +549,17 @@ static void read_console_log(long now)
             devices[n] = (uint32_t)pads[i].vpad->handle;
             slots[n++] = i;
         }
-    if (!n && !ANYCONTROLLER_TEST) {
-        if (console_log_source())
-            console_log_close();
-        return;
-    }
     while (console_log_next(devices, n, &news)) {
         if (news.event == CONSOLE_UNKNOWN) {
-            log_show("the PS5 does not know a Bluetooth controller that connected to it");
-            offer_pairing();
+            log_show("the PS5 got no answer from a controller that connected to it");
+            hooks.notify("The PS5 could not read that controller. If this happens again, turn the console off "
+                         "completely, then on");
+        } else if (was_ours(news.device)) {
+            continue;
+        } else if (news.event == CONSOLE_ADDED) {
+            host_system_has_pad(host);
+        } else if (news.event == CONSOLE_LEAVING) {
+            host_system_leaves_pad(host);
         }
         for (int i = 0; i < n; i++) {
             Pad *p = &pads[slots[i]];
@@ -730,7 +741,7 @@ static void search(long now)
     if (!vpad_available() && !half)
         return;
 
-    bool group = connected && (now - latest < GROUP_MS || now < offered_until_ms);
+    bool group = connected && now - latest < GROUP_MS;
     if (connected && !group && (now - touched < UNTOUCHED_MS || now - touched > UNTOUCHED_MAX_MS))
         return;
 
@@ -738,6 +749,31 @@ static void search(long now)
         next_search_ms = now + (group ? GROUP_EVERY_MS : SEARCH_EVERY_MS);
     else
         next_search_ms = now + 500;     /* busy with a pad, or standing aside */
+}
+
+/* Test versions: whether this kernel lets a process watch the USB traffic without
+ * taking part in it (usbpf). That would end all sharing. Nothing is captured. */
+static void look_for_usbpf(void)
+{
+    static const char *const nodes[] = { "/dev/bpf", "/dev/bpf0" };
+    char found[96] = "";
+    int fd = -1;
+
+    for (size_t i = 0; i < sizeof(nodes) / sizeof(nodes[0]) && fd < 0; i++)
+        fd = open(nodes[i], O_RDWR);
+    if (fd < 0) {
+        log_line("usbpf: no /dev/bpf (errno %d)", errno);
+        return;
+    }
+    for (int i = 0; i < 4; i++) {
+        struct ifreq ifr;
+        memset(&ifr, 0, sizeof(ifr));
+        snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "usbus%d", i);
+        if (ioctl(fd, BIOCSETIF, &ifr) == 0)
+            snprintf(found + strlen(found), sizeof(found) - strlen(found), " usbus%d", i);
+    }
+    log_line("usbpf: /dev/bpf is there, USB buses to watch:%s", found[0] ? found : " none");
+    close(fd);
 }
 
 /* ---- the chip ------------------------------------------------------------ */
@@ -763,7 +799,7 @@ static void begin_open(long delay_ms)
 
 static void try_open(void)
 {
-    host_events ev = { on_connect, on_state, on_disconnect, NULL, on_idle, on_system_pad_freed, on_system };
+    host_events ev = { on_connect, on_state, on_disconnect, NULL, on_idle, on_system };
     hci_t hci;
 
     tries++;
@@ -803,6 +839,7 @@ void bt_init(const BtHooks *h)
     if (ANYCONTROLLER_TEST) {
         log_screen(hooks.notify);
         console_log_copy(PS5_LOG_PATH);
+        look_for_usbpf();
     } else {                    /* what test versions left: it holds user names */
         unlink(PS5_LOG_PATH);
         unlink(PS5_LOG_PATH ".1");
