@@ -582,6 +582,8 @@ void le_poll(host_t *h, long now)
     for (i = 0; i < HOST_MAX_PADS; i++)
         if (h->links[i].used && !h->links[i].le && !h->links[i].ready) want = 0;
 
+    if (now < h->yield_until) want = 0;         /* the air is the system's */
+
     /* Sent again now and then: its reply may have gone astray. */
     if (want != h->le_scanning || (want && now - h->t_scan > T_SCAN_REFRESH)) {
         p[0] = p[1] = 0;

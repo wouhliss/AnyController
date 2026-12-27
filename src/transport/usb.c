@@ -20,13 +20,22 @@
 #define REJECT_MAX  32
 #define NAME_LEN    16
 
+#define VID_SONY           0x054C
+#define PID_DUALSENSE      0x0CE6
+#define PID_DUALSENSE_EDGE 0x0DF2
+
 static UsbDevice usb_devices[USB_MAX_DEVICES];
 
 /* Devices whose descriptor we read and that no driver supports. Rebuilt on
  * every scan from the nodes still present, so a reused address is retried.
  * Keeps the fast rescan from re-opening the PS5's internal USB devices. */
-static char rejected[REJECT_MAX][NAME_LEN];
+static struct {
+    char name[NAME_LEN];
+    bool dualsense;
+} rejected[REJECT_MAX];
 static int  rejected_count;
+static int  dualsense_count = -1;       /* on a cable at the last scan, -1: none made yet */
+static bool dualsense_moved;
 
 int usb_init(void)
 {
@@ -43,15 +52,36 @@ static bool is_held(const char *name)
     return false;
 }
 
-static void reject(const char *name)
+static void reject(const char *name, bool dualsense)
 {
-    if (rejected_count < REJECT_MAX)
-        snprintf(rejected[rejected_count++], NAME_LEN, "%s", name);
+    if (rejected_count == REJECT_MAX)
+        return;
+    snprintf(rejected[rejected_count].name, NAME_LEN, "%s", name);
+    rejected[rejected_count++].dualsense = dualsense;
+}
+
+/* Paired by cable, a DualSense connects over Bluetooth once it is unplugged. */
+static void note_dualsense(void)
+{
+    int n = 0;
+
+    for (int i = 0; i < rejected_count; i++)
+        n += rejected[i].dualsense;
+    if (dualsense_count >= 0 && n != dualsense_count)
+        dualsense_moved = true;
+    dualsense_count = n;
+}
+
+bool usb_dualsense_moved(void)
+{
+    bool moved = dualsense_moved;
+
+    dualsense_moved = false;
+    return moved;
 }
 
 /* ---- recognising controllers by their interface --------------------------- */
 
-#define VID_SONY        0x054C
 #define VID_NINTENDO    0x057E          /* theirs need a handshake: known ids only */
 #define DESC_INTERFACE  0x04
 #define DESC_ENDPOINT   0x05
@@ -231,7 +261,7 @@ static int try_open(const char *name, Controller *ctrl)
     if (by_interface)
         drv = match_driver(cfd, vid, pid, &m, desc, &desc_len);
     if (!drv) {
-        reject(name);
+        reject(name, vid == VID_SONY && (pid == PID_DUALSENSE || pid == PID_DUALSENSE_EDGE));
         close(cfd);
         return -1;
     }
@@ -281,7 +311,7 @@ static int try_open(const char *name, Controller *ctrl)
         klog_printf("[AnyController] usb %s: no readable endpoint, skipping device\n", name);
         if (out_fd >= 0) close(out_fd);
         close(cfd);
-        reject(name);
+        reject(name, false);
         return -1;
     }
     int one = 1;
@@ -313,7 +343,7 @@ int usb_open_next_controller(Controller *ctrl)
     DIR *d = opendir("/dev");
     if (!d) return -1;
 
-    char prev[REJECT_MAX][NAME_LEN];
+    static __typeof__(rejected) prev;
     int  prev_count = rejected_count;
     memcpy(prev, rejected, sizeof(prev));
     rejected_count = 0;
@@ -324,17 +354,19 @@ int usb_open_next_controller(Controller *ctrl)
         if (strncmp(e->d_name, "ugen", 4) != 0) continue;
         const char *name = e->d_name + 4;
 
-        bool was_rejected = false;
-        for (int i = 0; i < prev_count && !was_rejected; i++)
-            was_rejected = strcmp(prev[i], name) == 0;
-        if (was_rejected) {
-            reject(name);
+        int before = 0;
+        while (before < prev_count && strcmp(prev[before].name, name) != 0)
+            before++;
+        if (before < prev_count) {
+            reject(name, prev[before].dualsense);
             continue;
         }
         if (result == 0 || is_held(name)) continue;
         if (try_open(name, ctrl) == 0) result = 0;
     }
     closedir(d);
+    if (result != 0)            /* else some were not looked at */
+        note_dualsense();
     return result;
 }
 

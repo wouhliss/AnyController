@@ -28,6 +28,10 @@ void bt_init(const BtHooks *hooks);
  * case it returned at once and the caller should sleep instead. */
 bool bt_poll(int wait_ms);
 
+/* A DualSense was plugged in or out: it is probably being paired, so Bluetooth is
+ * left to it for a minute. May be called from the idle hook. */
+void bt_make_room(void);
+
 /* The console is going to rest mode: switch the pads off and let go of the
  * chip. bt_wake opens it again; pads paired before reconnect. */
 void bt_sleep(void);

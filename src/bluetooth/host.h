@@ -35,6 +35,9 @@ typedef struct {
     /* AnyController: one of the system's own controllers was stuck and has
      * just been freed; switched on again, it should connect. NULL: ignored. */
     void (*on_system_pad_freed)(void *ud);
+    /* AnyController: everything but the pads already connected waits, so that a
+     * controller can connect to the system (`pairing`: be paired with it). */
+    void (*on_aside)(void *ud, int pairing);
 } host_events;
 
 /* Prepares the controller and loads the paired pads from db_path. Returns
@@ -47,6 +50,11 @@ void host_poll(host_t *h, int timeout_ms);
 /* AnyController: one short search, meant to be repeated. Returns 0 if it cannot
  * start now: a pad is being linked, or the system is being left alone. */
 int  host_search(host_t *h, int ms);
+
+/* AnyController: a DualSense is likely to be paired now. Leaves the radio and the
+ * chip's events to the system for a minute; connected pads play on. Returns 0
+ * if it cannot now, because a pad is being linked. */
+int  host_make_room(host_t *h);
 
 /* AnyController: switches the pad in `slot` off and ends its link. It stays
  * paired: switched on again, it reconnects. */

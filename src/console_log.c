@@ -36,6 +36,7 @@
 
 #define SERVER_PORT   3232
 #define RETRY_S       20
+#define COPY_MAX      (2L << 20)
 #define LINES_AT_ONCE 1000  /* per call: the rest waits for the next one */
 #define SILENT_S      15    /* a server that sends nothing is no use */
 
@@ -47,6 +48,8 @@ static char        buf[4096];
 static size_t      buf_len, buf_at;
 static char        line[1024];
 static size_t      line_len;
+static FILE       *copy;
+static char        copy_path[128];
 
 static time_t now_s(void)
 {
@@ -98,6 +101,34 @@ void console_log_close(void)
     source = NULL;
     retry_at = 0;
     line_len = buf_len = buf_at = 0;
+}
+
+void console_log_copy(const char *path)
+{
+    char old[sizeof(copy_path) + 2];
+
+    if (copy)
+        fclose(copy);
+    copy = NULL;
+    if (!path)
+        return;
+    if (path != copy_path)
+        snprintf(copy_path, sizeof(copy_path), "%s", path);
+    snprintf(old, sizeof(old), "%s.1", copy_path);
+    rename(copy_path, old);         /* the last run's, or the first 2 MB */
+    copy = fopen(copy_path, "w");
+}
+
+static void copy_line(void)
+{
+    struct timespec ts;
+
+    if (!copy)
+        return;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    fprintf(copy, "[%8ld] %s\n", (long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000, line);
+    if (ftell(copy) >= COPY_MAX)
+        console_log_copy(copy_path);
 }
 
 const char *console_log_source(void)
@@ -246,7 +277,10 @@ bool console_log_next(const uint32_t *devices, int n, ConsoleNews *news)
         uint32_t row_id;
 
         /* Our own messages come back through the same log. */
-        if (strstr(line, "[AnyController]") || !read_news(news, &row_id))
+        if (strstr(line, "[AnyController]"))
+            continue;
+        copy_line();
+        if (!read_news(news, &row_id))
             continue;
         for (int i = 0; i < n; i++)
             if (row_id ? row_id == devices[i] : names(line, devices[i])) {
@@ -254,5 +288,7 @@ bool console_log_next(const uint32_t *devices, int n, ConsoleNews *news)
                 return true;
             }
     }
+    if (copy)
+        fflush(copy);
     return false;
 }

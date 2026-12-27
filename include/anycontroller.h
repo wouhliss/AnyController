@@ -10,8 +10,8 @@
 
 #define ANYCONTROLLER_VERSION_MAJOR 0
 #define ANYCONTROLLER_VERSION_MINOR 5
-#define ANYCONTROLLER_VERSION_PATCH 0
-#define ANYCONTROLLER_VERSION_SUFFIX ""     /* "-beta.1" and the like for test versions */
+#define ANYCONTROLLER_VERSION_PATCH 1
+#define ANYCONTROLLER_VERSION_SUFFIX "-beta.1"  /* "" for a final version */
 
 #define POLL_INTERVAL_US  8333  /* ~120Hz */
 #define MAX_CONTROLLERS   4
@@ -21,6 +21,10 @@
 #define ANYCONTROLLER_VERSION  ANYCONTROLLER_TEXT(ANYCONTROLLER_VERSION_MAJOR) "." \
                                ANYCONTROLLER_TEXT(ANYCONTROLLER_VERSION_MINOR) "." \
                                ANYCONTROLLER_TEXT(ANYCONTROLLER_VERSION_PATCH) ANYCONTROLLER_VERSION_SUFFIX
+
+/* Versions with a suffix are test versions: they show debug messages on the
+ * screen and keep a copy of the PS5's log. Final ones never do. */
+#define ANYCONTROLLER_TEST     (sizeof(ANYCONTROLLER_VERSION_SUFFIX) > 1)
 
 typedef enum {
     CTRL_TYPE_UNKNOWN = 0,

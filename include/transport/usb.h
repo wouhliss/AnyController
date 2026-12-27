@@ -34,6 +34,9 @@ typedef struct {
  * Returns 0 if a controller was opened, -1 if none is available. */
 int usb_open_next_controller(Controller *ctrl);
 
+/* Whether a DualSense was plugged in or out since the last call. */
+bool usb_dualsense_moved(void);
+
 /* The open device behind ctrl->fd, or NULL. */
 const UsbDevice *usb_device(int fd);
 

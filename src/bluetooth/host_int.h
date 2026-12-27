@@ -72,8 +72,13 @@
 #define T_INTR_AFTER     500    /* interrupt channel after control */
 #define T_CONN_TIMEOUT 20000    /* paging a pad */
 #define T_SETUP_TIMEOUT 15000   /* connection to ready */
-#define T_YIELD         30000   /* events left to the system after a call that is not ours: longer than a
-                                   * DualSense's ~22 s between attempts, so its next one reaches the system */
+#define T_YIELD         45000   /* events left to the system after a call that is not ours: longer than a
+                                 * DualSense's ~22 s between attempts, so its next one reaches the system */
+#define T_ASIDE_PAIRING 60000   /* AnyController: ... and while a controller is paired with the system */
+#define T_ASIDE_GAP     10000   /* between two of those, so that ours are looked for now and then */
+#define T_INQ_STRAY      3000   /* results of our own search still come this long after its end */
+#define T_ACL_HOLD       4000   /* the system's new link is left all the data for this long */
+#define T_ACL_KNOWN     10000   /* a link of the system's is new if silent for this long */
 #define T_CHAN_CONNECT  2500
 #define T_SEC_STALL      800    /* AnyController: a step of the encryption not heard of by then is asked about */
 #define T_AUTH_STALL    3000    /* ... and an authentication started again */
@@ -350,7 +355,12 @@ struct host {
     link_t *dhkey_owner;            /* the link a DHKey is being made for */
 
     long pair_until;
-    long yield_at;                  /* when events were last left to the system */
+    long yield_until;               /* events are left to the system until then */
+    long aside_again;               /* not before then for a pairing with the system */
+    long inq_ours_until;            /* inquiry results that come later are the system's */
+    int inq_fresh;                  /* none of ours was going on when this one was started */
+    struct { unsigned handle; long seen; } sys_link[4];     /* links of the system's that sent data */
+    long acl_hold_until;
     int inquiring;
     unsigned char defer_rec[14];    /* a pad found whose extended answer came empty (cut short) */
     long defer_at;                  /* since when it waits for a complete one; 0: none */

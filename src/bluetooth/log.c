@@ -51,3 +51,24 @@ void log_line(const char *fmt, ...)
     fputc('\n', out);
     fflush(out);
 }
+
+/* ---- on the screen, test versions only --------------------------------------- */
+
+static void (*g_screen)(const char *fmt, ...);
+
+void log_screen(void (*show)(const char *fmt, ...)) { g_screen = show; }
+
+int log_testing(void) { return g_screen != NULL; }
+
+void log_show(const char *fmt, ...)
+{
+    static int number;
+    char line[160];
+    va_list ap;
+
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    log_line("%s", line);
+    if (g_screen) g_screen("[debug %d] %s", ++number, line);
+}

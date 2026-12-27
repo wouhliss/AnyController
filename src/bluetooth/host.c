@@ -30,6 +30,8 @@ const char *addr_str(const unsigned char *a)
 }
 
 static int reads_full(host_t *h);
+static void system_pairs(host_t *h, const char *how);
+static void system_data(host_t *h, unsigned handle, long now);
 
 /* None are kept while idle: a command opens them all for a while, so that its
  * reply is read. */
@@ -1107,7 +1109,10 @@ static void on_acl(host_t *h, const unsigned char *pkt, int len)
     pb = (int)(hdr >> 12) & 3;
     dlen = (int)le16(pkt + 2);
     l = link_by_handle(h, hdr);
-    if (!l) return;
+    if (!l) {
+        if (4 + dlen == len) system_data(h, hdr & 0x0FFF, now_ms());
+        return;
+    }
     if (4 + dlen > len) {               /* cut short; the start may do (AnyController) */
         if (l->le && pb != 1 && len >= 8 && len - 4 <= (int)sizeof l->rx) {
             memcpy(l->rx, pkt + 4, (size_t)(len - 4));
@@ -1380,6 +1385,8 @@ static void on_found(host_t *h, const unsigned char *rec, const unsigned char *e
     unsigned vid, pid;
 
     if (now_ms() >= h->pair_until) return;
+    if (profile_class_is_gamepad(cod) && eir_device_id(eir, eir_len, &vid, &pid) && model_is_dualsense(vid, pid))
+        system_pairs(h, "a DualSense is in pairing mode");
     if (h->discovery_blocked || is_banned(h, rec)) return;          /* banned: not even looked at */
     if (!profile_class_is_gamepad(cod)) return;
     if (eir_device_id(eir, eir_len, &vid, &pid) && model_is_dualsense(vid, pid)) {
@@ -1440,8 +1447,111 @@ static void report_existing_link(void)
 
 static void stop_inquiry(host_t *h)
 {
-    if (h->inquiring) send_cmd(h, OP_INQUIRY_CANCEL, NULL, 0);
+    if (h->inquiring) {
+        send_cmd(h, OP_INQUIRY_CANCEL, NULL, 0);
+        h->inq_ours_until = now_ms() + T_INQ_STRAY;
+    }
     h->inquiring = 0;
+}
+
+/* ---- room for the system's own controllers (AnyController) ----------------------
+ *
+ * They are on the same controller of the chip as our pads, and each event goes
+ * to whoever asked first: with ours asking for 40, a DualSense that is being
+ * paired loses nearly every step. So as soon as one is, everything here but the
+ * pads already connected waits. What tells:
+ *   - a call from a controller that is not ours (the system missed that one, but
+ *     gets the next);
+ *   - an inquiry that is not ours: only the PS5's own pairing screen makes one;
+ *   - a DualSense found in pairing mode;
+ *   - one plugged in or out (host_make_room): pairing by cable. */
+
+static int yielding(const host_t *h, long now) { return now < h->yield_until; }
+
+static int stand_aside(host_t *h, long ms, int pairing)
+{
+    long now = now_ms();
+    int i;
+
+    if (!h->hci.ops->yield || h->dead || h->rescue) return 0;
+    for (i = 0; i < HOST_MAX_PADS; i++)
+        if (h->links[i].used && (!h->links[i].ready || h->links[i].off_at)) return 0;   /* not while linking one */
+    stop_inquiry(h);
+    le_scan_stop(h);
+    h->pair_until = now;
+    h->repage_at = h->defer_at = 0;
+    reads_for(h, 0);
+    if (h->yield_until < now + ms) h->yield_until = now + ms;
+    h->hci.ops->yield(h->hci.ctx, (int)(h->yield_until - now));
+    if (h->ev.on_aside) h->ev.on_aside(h->ev.ud, pairing);
+    return 1;
+}
+
+static void system_pairs(host_t *h, const char *how)
+{
+    if (now_ms() < h->aside_again || !stand_aside(h, T_ASIDE_PAIRING, 1)) return;
+    h->aside_again = h->yield_until + T_ASIDE_GAP;
+    log_show("system pairing (%s): standing aside for %d s", how, T_ASIDE_PAIRING / 1000);
+}
+
+int host_make_room(host_t *h)
+{
+    if (!stand_aside(h, T_ASIDE_PAIRING, 1)) return 0;
+    log_show("a DualSense was plugged in or out: standing aside for %d s", T_ASIDE_PAIRING / 1000);
+    return 1;
+}
+
+/* Data for a link that is not ours went here instead of to the system. For one
+ * that just began, each piece matters: our pads pause while it is set up. */
+static void system_data(host_t *h, unsigned handle, long now)
+{
+    int i, k = 0;
+
+    if (handle >= 0x200) return;                /* LE: one of ours, just opened or closed */
+    for (i = 0; i < 4; i++)
+        if (h->own_gone[i] == handle + 1 && now - h->own_gone_at[i] < T_OWN_LATE) return;
+    for (i = 0; i < 4; i++) {
+        if (h->sys_link[i].handle == handle && h->sys_link[i].seen && now - h->sys_link[i].seen < T_ACL_KNOWN) {
+            h->sys_link[i].seen = now;
+            return;
+        }
+        if (h->sys_link[i].seen < h->sys_link[k].seen) k = i;
+    }
+    h->sys_link[k].handle = handle;
+    h->sys_link[k].seen = now;
+    log_show("data of the PS5's own link %#05x came here", handle);
+    if (!yielding(h, now)) return;
+    h->acl_hold_until = now + T_ACL_HOLD;
+    for (i = 0; i < HOST_MAX_PADS; i++) {       /* nothing stays pressed meanwhile */
+        link_t *l = &h->links[i];
+        pad_state idle = l->st;
+        if (!l->used || !l->ready || !l->announced || !h->ev.on_state) continue;
+        idle.buttons = idle.half_buttons = 0;
+        idle.half_rail = idle.l2 = idle.r2 = 0;
+        idle.lx = idle.ly = idle.rx = idle.ry = idle.half_x = idle.half_y = 128;
+        h->ev.on_state(h->ev.ud, i, &idle);
+    }
+}
+
+/* Test versions: the system's events that were read here, never their contents
+ * (one holds a key). */
+static void note_taken(const host_t *h, const unsigned char *ev, int len)
+{
+    static int left = 200;
+    int at;
+
+    if (!log_testing() || left <= 0) return;
+    switch (ev[0]) {
+    case 0x03: at = 5; break;
+    case 0x36: at = 3; break;
+    case 0x04: case 0x16: case 0x17: case 0x18: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: at = 2; break;
+    default: return;
+    }
+    if (len < at + 6) return;
+    for (int i = 0; i < HOST_MAX_PADS; i++)
+        if (h->links[i].used && memcmp(h->links[i].addr, ev + at, 6) == 0) return;
+    left--;
+    log_line("read here: event %#04x about %s", ev[0], addr_str(ev + at));
 }
 
 /* Validate only discovery events. A plausible header is not proof of
@@ -1542,8 +1652,8 @@ static void rescue_take(host_t *h, const unsigned char *addr)
     memcpy(p, addr, 6);
     p[6] = 0x01;                        /* no role switch: the link only lives for a moment */
     log_line("system: %s is calling and the system would not answer; taking the call to free it", addr_str(addr));
-    if (h->inquiring) send_cmd(h, OP_INQUIRY_CANCEL, NULL, 0);
-    h->inquiring = 0;
+    stop_inquiry(h);
+    le_scan_stop(h);
     h->pair_until = now_ms();
     if (!send_cmd(h, OP_ACCEPT_CONNECTION, p, 7)) return;
     memcpy(h->rescue_addr, addr, 6);
@@ -1566,7 +1676,7 @@ static void rescue_end(host_t *h, int status, unsigned handle)
      * from here on every event is the system's. The command goes straight to
      * the transport, as send_cmd() would open the reads again. */
     reads_for(h, 0);
-    h->yield_at = now_ms();
+    h->yield_until = now_ms() + T_YIELD;
     h->left_at = 0;
     h->hci.ops->yield(h->hci.ctx, T_YIELD);
     put16(p, handle);
@@ -1592,6 +1702,12 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
 
     if (len < 2) return;
     if ((ev[0] == 0x02 || ev[0] == 0x22 || ev[0] == 0x2f) && !inquiry_valid(ev, len)) {
+        return;
+    }
+    note_taken(h, ev, len);
+    if ((ev[0] == 0x01 || ev[0] == 0x02 || ev[0] == 0x22 || ev[0] == 0x2f) &&
+        !h->inquiring && now_ms() >= h->inq_ours_until) {
+        system_pairs(h, "the PS5 is searching");
         return;
     }
     switch (ev[0]) {
@@ -1663,19 +1779,10 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
                  * stand aside for a while, for the system to get the pad's
                  * next attempt (about 22 s later). Not while one of our pads
                  * is being linked; once the pause ends, the next call starts another. */
-                if (h->hci.ops->yield && now_ms() - h->yield_at > T_YIELD) {
-                    int k, linking = 0;
-                    for (k = 0; k < HOST_MAX_PADS; k++)
-                        if (h->links[k].used && !h->links[k].ready) linking = 1;
-                    if (!linking) {
-                        stop_inquiry(h);
-                        h->pair_until = now_ms();
-                        memcpy(h->left_addr, ev + 2, 6);
-                        h->left_at = now_ms();
-                        reads_for(h, 0);
-                        h->yield_at = now_ms();
-                        h->hci.ops->yield(h->hci.ctx, T_YIELD);
-                    }
+                if (!yielding(h, now_ms()) && stand_aside(h, T_YIELD, 0)) {
+                    memcpy(h->left_addr, ev + 2, 6);
+                    h->left_at = now_ms();
+                    log_show("%s calls the PS5, not us: standing aside for %d s", addr_str(ev + 2), T_YIELD / 1000);
                 }
                 break;
             }
@@ -1809,8 +1916,18 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
 
     case 0x0F:  /* Command Status: status, credits, opcode */
         if (len >= 6 && le16(ev + 4) == OP_INQUIRY) {
+            long now = now_ms();
             if (ev[2]) log_line("inquiry: controller answered status %#04x", ev[2]);
-            if (ev[2] == 0x0C) {
+            if (ev[2] == 0 && !h->inquiring && now >= h->inq_ours_until) {
+                system_pairs(h, "the PS5 starts a search");
+            } else if (ev[2] == 0x0C && h->inquiring && now - h->inq_started > 1000) {
+                system_pairs(h, "the PS5's search was refused, ours was on");
+            } else if (ev[2] == 0x0C && h->inq_fresh) {
+                /* Not one of ours: it must not be stopped, as it was once. */
+                h->inquiring = 0;
+                h->pair_until = h->inq_ours_until = now;
+                system_pairs(h, "the PS5 is searching already");
+            } else if (ev[2] == 0x0C) {
                 /* Command disallowed: an inquiry is already running, probably one
                  * an earlier run left on the chip. Stop it and wait for its end
                  * instead of asking again at once. */
@@ -2162,7 +2279,7 @@ static int reads_full(host_t *h)
 {
     int i;
 
-    if (h->yield_at && now_ms() - h->yield_at < T_YIELD) return 0;
+    if (yielding(h, now_ms())) return 0;
     if (h->reads_now >= HOST_EV_READS || !h->hci.ops->event_reads) return 1;
     h->full_reads_until = now_ms() + T_FULL_READS;
     reads_for(h, HOST_EV_READS);
@@ -2184,8 +2301,11 @@ static void start_inquiry(host_t *h)
     static const unsigned char inq[5] = { 0x33, 0x8B, 0x9E, INQUIRY_LEN, 0x00 };
 
     if (send_cmd(h, OP_INQUIRY, inq, 5)) {
+        long now = now_ms();
         h->inquiring = 1;
-        h->inq_started = now_ms();
+        h->inq_started = now;
+        h->inq_fresh = now >= h->inq_ours_until;
+        h->inq_ours_until = now + INQUIRY_LEN * 1280L + T_INQ_STRAY;
     } else {
         static int fails;
         if (fails++ < 5) log_line("inquiry: the command could not be sent");
@@ -2284,13 +2404,6 @@ static int pairing_busy(const host_t *h, long now)
     return 0;
 }
 
-/* Our event reads are stopped while the events are left to the system: a
- * command now would get no reply. */
-static int yielding(const host_t *h, long now)
-{
-    return h->yield_at && now - h->yield_at < T_YIELD;
-}
-
 /* AnyController: whether events are needed here now. The rest of the time they
  * are all left to the system. */
 static int reads_wanted(host_t *h, long now)
@@ -2342,7 +2455,7 @@ void host_poll(host_t *h, int timeout_ms)
         if (reads_wanted(h, now)) reads_full(h);
         else reads_for(h, 0);
         for (i = 0; i < HOST_MAX_PADS; i++) used |= h->links[i].used;
-        if (h->hci.ops->acl_reads) h->hci.ops->acl_reads(h->hci.ctx, used ? HOST_ACL_READS : 0);
+        if (h->hci.ops->acl_reads) h->hci.ops->acl_reads(h->hci.ctx, used && now >= h->acl_hold_until ? HOST_ACL_READS : 0);
         now = now_ms();
     }
     /* The radio is kept light for as long as Bluetooth is open, rather than
@@ -2369,7 +2482,7 @@ void host_poll(host_t *h, int timeout_ms)
     /* While the events are left to the system on purpose (see yield), the
      * silence is ours: no probing, or the controller would be declared lost
      * and Bluetooth reopened in the middle of a search. */
-    if (h->yield_at && now - h->yield_at < T_YIELD + T_PROBE_IDLE) {
+    if (h->yield_until && now < h->yield_until + T_PROBE_IDLE) {
         h->probes = 0;
     } else if (now - h->last_rx > T_PROBE_IDLE) {
         if (h->probes >= PROBE_TRIES && now - h->probe_at > T_PROBE_WAIT) {
@@ -2573,6 +2686,7 @@ host_t *host_open(hci_t hci, const char *db_path, const host_events *ev)
      * chip, which then refuses ours ("command disallowed") for a while. Ending
      * a search that is not running is harmless. */
     send_cmd(h, OP_INQUIRY_CANCEL, NULL, 0);
+    h->inq_ours_until = now_ms() + T_INQ_STRAY;
     return h;
 }
 

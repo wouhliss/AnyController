@@ -21,7 +21,7 @@
 #include <unistd.h>
 
 #define STATE_DIR      "/data/anycontroller"
-#define OLD_LOG_PATH   STATE_DIR "/ps5.log"    /* of the test versions before 0.5.0 */
+#define PS5_LOG_PATH   STATE_DIR "/ps5.log"    /* test versions only */
 #define LOG_PATH       STATE_DIR "/bluetooth.log"
 #define DB_PATH        STATE_DIR "/pads.db"
 #define OFF_FLAG       STATE_DIR "/no_bluetooth"
@@ -436,6 +436,15 @@ static void on_system_pad_freed(void *ud)
     hooks.notify("The DualSense was stuck and should be free now. Press its PS button again");
 }
 
+static void on_aside(void *ud, int pairing)
+{
+    (void)ud;
+    if (pairing)
+        hooks.notify("Making room to pair a DualSense. Other controllers wait for a minute");
+    else
+        hooks.notify("A PlayStation controller is calling. If it does not connect, press its PS button again");
+}
+
 /* Switches a controller off, both halves of a pair. */
 static void switch_off(int slot)
 {
@@ -515,7 +524,7 @@ static void read_console_log(long now)
             devices[n] = (uint32_t)pads[i].vpad->handle;
             slots[n++] = i;
         }
-    if (!n) {
+    if (!n && !ANYCONTROLLER_TEST) {
         if (console_log_source())
             console_log_close();
         return;
@@ -734,7 +743,7 @@ static void begin_open(long delay_ms)
 
 static void try_open(void)
 {
-    host_events ev = { on_connect, on_state, on_disconnect, NULL, on_idle, on_system_pad_freed };
+    host_events ev = { on_connect, on_state, on_disconnect, NULL, on_idle, on_system_pad_freed, on_aside };
     hci_t hci;
 
     tries++;
@@ -771,9 +780,13 @@ void bt_init(const BtHooks *h)
     mkdir(STATE_DIR, 0755);
     log_open(LOG_PATH);
     log_line("=== AnyController %s ===", ANYCONTROLLER_VERSION);
-    /* Test versions kept a copy of the PS5's log, user names included. */
-    unlink(OLD_LOG_PATH);
-    unlink(OLD_LOG_PATH ".1");
+    if (ANYCONTROLLER_TEST) {
+        log_screen(hooks.notify);
+        console_log_copy(PS5_LOG_PATH);
+    } else {                    /* what test versions left: it holds user names */
+        unlink(PS5_LOG_PATH);
+        unlink(PS5_LOG_PATH ".1");
+    }
     disabled = access(OFF_FLAG, F_OK) == 0;
     if (disabled)
         log_line("%s exists: Bluetooth is not used", OFF_FLAG);
@@ -797,6 +810,13 @@ void bt_wake(void)
     begin_open(0);
 }
 
+static bool room_asked;
+
+void bt_make_room(void)
+{
+    room_asked = true;
+}
+
 bool bt_poll(int wait_ms)
 {
     if (state == BT_OPENING && now_ms() >= next_try_ms)
@@ -804,6 +824,8 @@ bool bt_poll(int wait_ms)
     if (state != BT_OPEN)
         return false;
 
+    if (room_asked)
+        room_asked = !host_make_room(host);
     search(now_ms());
     host_poll(host, wait_ms);
     read_console_log(now_ms());
@@ -821,6 +843,8 @@ bool bt_poll(int wait_ms)
 void bt_shutdown(void)
 {
     close_chip();
+    console_log_copy(NULL);
+    log_screen(NULL);
     log_line("stopped");
     log_close();
 }
