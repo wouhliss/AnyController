@@ -22,12 +22,17 @@
 #include <time.h>
 #include <errno.h>
 #include <sys/types.h>
+#include <sys/syscall.h>
 #include <sys/sysctl.h>
 #include <sys/user.h>
 
 #include <ps5/klog.h>
 
 #define PID_FILE        "/data/anycontroller.pid"
+/* What process lists such as Payload Manager's show; at most 19 characters.
+ * Up to 0.3.0 the loader's own name for every payload was kept. */
+#define PROCESS_NAME    "anycontroller.elf"
+#define OLD_NAME        "payload.elf"
 #define SCAN_EVERY_N    3   /* frames between USB rescans (~25ms) */
 
 /* How long to wait for a replaced instance to exit. It has Bluetooth pads to
@@ -85,7 +90,8 @@ static bool is_payload_process(pid_t pid)
     /* The PS5 kinfo_proc is larger than the SDK's, so sysctl reports ENOMEM
      * but still fills the leading fields; check those instead of the result. */
     sysctl(mib, 4, &kp, &len, NULL, 0);
-    return kp.ki_pid == pid && strcmp(kp.ki_comm, "payload.elf") == 0;
+    return kp.ki_pid == pid &&
+           (strcmp(kp.ki_comm, PROCESS_NAME) == 0 || strcmp(kp.ki_comm, OLD_NAME) == 0);
 }
 
 /* Stop a previously deployed instance so two copies don't fight over the
@@ -418,6 +424,10 @@ static bool console_awake(void)
 
 int main(void)
 {
+    /* On the PS5 the main thread's name is the process's. */
+    if (syscall(SYS_thr_set_name, -1, PROCESS_NAME) != 0)
+        klog_printf("[AnyController] could not set the process name, errno=%d\n", errno);
+
     signal(SIGINT,  signal_handler);
     signal(SIGTERM, signal_handler);
 

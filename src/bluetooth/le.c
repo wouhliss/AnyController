@@ -92,7 +92,7 @@ enum {
 
 /* 16 random bytes per call: AES in counter mode, keyed from the system's
  * entropy when there is any and from the clock regardless. */
-static void rand_bytes(uint8_t *out, int n)
+void le_random(uint8_t *out, int n)
 {
     static uint8_t key[16];
     static uint32_t counter;
@@ -231,7 +231,7 @@ static void smp_send_rev(host_t *h, link_t *l, uint8_t code, const uint8_t *msb,
     smp_send(h, l, code, v, n);
 }
 
-static void att_send(host_t *h, link_t *l, const uint8_t *req, int n)
+void le_att_send(host_t *h, link_t *l, const uint8_t *req, int n)
 {
     le_link *e = &l->le_s;
 
@@ -388,7 +388,8 @@ static void on_advert(host_t *h, const uint8_t *r, int n)
     uint8_t evtype, type, dlen;
     const uint8_t *addr, *data;
     db_rec *bond;
-    int i;
+    uint16_t ns2_pid;
+    int i, ns2, ns2_sync;
 
     if (n < 10) return;
     evtype = r[0];
@@ -399,8 +400,28 @@ static void on_advert(host_t *h, const uint8_t *r, int n)
     if (9 + dlen > n || evtype > 1) return;     /* connectable adverts only */
     if (link_by_addr(h, addr)) return;
     if (now_ms() < h->le_rest_until && memcmp(addr, h->le_rest_addr, 6) == 0) return;
+    for (i = 0; i < HOST_MAX_PADS; i++)         /* AnyController: just switched off */
+        if (h->le_off[i].until && memcmp(addr, h->le_off[i].addr, 6) == 0) {
+            if (now_ms() < h->le_off[i].until) {
+                h->le_off[i].until = now_ms() + T_LE_OFF_MORE;
+                return;
+            }
+            h->le_off[i].until = 0;
+        }
     for (i = 0; i < HOST_MAX_PADS; i++)         /* one connection attempt at a time */
         if (h->links[i].used && h->links[i].le && !h->links[i].connected) return;
+
+    /* AnyController: Switch 2 controllers say who they belong to. */
+    ns2 = ns2_advert(h, data, dlen, &ns2_pid, &ns2_sync);
+    if (ns2) {
+        link_t *l;
+        if (ns2 == 1 || (ns2_sync && now_ms() >= h->pair_until)) return;
+        log_line("found Switch 2 controller %s (057e:%04x)%s", addr_str(addr), ns2_pid,
+                 ns2_sync ? ", in pairing mode" : ", paired with this console");
+        le_connect(h, type, addr, NULL);
+        if ((l = link_by_addr(h, addr)) != NULL) ns2_begin(l, ns2_pid, ns2_sync);
+        return;
+    }
 
     bond = known_pad(h, type, addr);
     if (bond) {
@@ -548,7 +569,7 @@ static void load_host_irk(host_t *h)
     h->le_irk_ok = f && fread(h->le_irk, 1, 16, f) == 16;
     if (f) fclose(f);
     if (h->le_irk_ok) return;
-    rand_bytes(h->le_irk, 16);
+    le_random(h->le_irk, 16);
     f = fopen(path, "wb");
     if (f) {
         (void)fwrite(h->le_irk, 1, 16, f);
@@ -678,7 +699,7 @@ static void on_smp(host_t *h, link_t *l, const uint8_t *d, int n)
             e->smp = SMP_WAIT_PKEY;
         } else {
             uint8_t c[16];
-            rand_bytes(e->na, 16);
+            le_random(e->na, 16);
             legacy_confirm(h, l, e->na, c);
             smp_send_rev(h, l, SMP_CONFIRM, c, 16);
             e->smp = SMP_WAIT_CONFIRM;
@@ -689,7 +710,7 @@ static void on_smp(host_t *h, link_t *l, const uint8_t *d, int n)
         if (e->smp != SMP_WAIT_PKEY || n < 65) break;
         memcpy(e->pkb, d + 1, 64);
         e->have_pkb = 1;
-        rand_bytes(e->na, 16);
+        le_random(e->na, 16);
         e->smp = SMP_WAIT_CONFIRM;      /* the pad commits first */
         e->t_smp = now_ms();
         break;
@@ -848,7 +869,7 @@ static void read_by_type(host_t *h, link_t *l, uint16_t start, uint16_t end, uin
     put16(q + 1, start);
     put16(q + 3, end);
     put16(q + 5, uuid);
-    att_send(h, l, q, 7);
+    le_att_send(h, l, q, 7);
 }
 
 static void read_handle(host_t *h, link_t *l, uint16_t handle)
@@ -857,7 +878,7 @@ static void read_handle(host_t *h, link_t *l, uint16_t handle)
 
     q[0] = 0x0A;
     put16(q + 1, handle);
-    att_send(h, l, q, 3);
+    le_att_send(h, l, q, 3);
 }
 
 /* Moves to `state`, sending its first request. */
@@ -874,7 +895,7 @@ static void gatt_go(host_t *h, link_t *l, int state)
     case G_MTU:
         q[0] = 0x02;
         put16(q + 1, OUR_MTU);
-        att_send(h, l, q, 3);
+        le_att_send(h, l, q, 3);
         break;
     case G_PNP:
         read_by_type(h, l, 0x0001, 0xFFFF, UUID_PNP_ID);
@@ -887,7 +908,7 @@ static void gatt_go(host_t *h, link_t *l, int state)
             put16(r + 3, 0xFFFF);
             put16(r + 5, UUID_PRIMARY);
             put16(r + 7, UUID_HID_SERVICE);
-            att_send(h, l, r, 9);
+            le_att_send(h, l, r, 9);
         }
         break;
     case G_CHARS:
@@ -904,7 +925,7 @@ static void gatt_go(host_t *h, link_t *l, int state)
         q[0] = 0x04;
         put16(q + 1, (uint16_t)(e->ch[i].value + 1));
         put16(q + 3, e->ch[i].end);
-        att_send(h, l, q, 5);
+        le_att_send(h, l, q, 5);
         break;
     case G_REFS:
         i = next_char(e, e->idx, wants_ref);
@@ -933,7 +954,7 @@ static void gatt_go(host_t *h, link_t *l, int state)
             q[0] = 0x0C;                /* read blob */
             put16(q + 1, e->map_handle);
             put16(q + 3, (uint16_t)e->map_len);
-            att_send(h, l, q, 5);
+            le_att_send(h, l, q, 5);
         }
         break;
     case G_CCCD:
@@ -948,7 +969,7 @@ static void gatt_go(host_t *h, link_t *l, int state)
         put16(q + 1, e->ch[i].cccd);
         q[3] = 0x01;                    /* notifications on */
         q[4] = 0x00;
-        att_send(h, l, q, 5);
+        le_att_send(h, l, q, 5);
         break;
     default:
         break;
@@ -1177,6 +1198,10 @@ static void on_att(host_t *h, link_t *l, const uint8_t *d, int n)
         }
         if (n < 3) return;
         hd = (uint16_t)le16(d + 1);
+        if (e->ns2) {
+            ns2_notification(h, l, hd, d + 3, n - 3);
+            return;
+        }
         for (i = 0; i < e->nch; i++) {
             const gatt_char *c = &e->ch[i];
             uint8_t rep[256];
@@ -1195,7 +1220,9 @@ static void on_att(host_t *h, link_t *l, const uint8_t *d, int n)
     }
     if (op == 0x52 || op == 0xD2) return;       /* commands need no answer */
     if (op & 1 || op == 0x1E) {                 /* a response or confirmation */
-        if (e->req_len) on_att_response(h, l, d, n);
+        if (!e->req_len) return;
+        if (e->ns2) ns2_response(h, l, d, n);
+        else on_att_response(h, l, d, n);
         return;
     }
     on_att_request(h, l, d, n);
@@ -1276,6 +1303,10 @@ void le_step(host_t *h, link_t *l, long now)
         return;
     }
 
+    if (e->ns2) {                       /* AnyController: no encryption, no HID over GATT */
+        ns2_step(h, l, now);
+        return;
+    }
     if (!l->enc_on) {
         if (e->bonded) {
             db_rec *r = link_db(h, l);
@@ -1307,7 +1338,7 @@ void le_step(host_t *h, link_t *l, long now)
             link_disconnect(h, l, "GATT not answered");
             return;
         }
-        att_send(h, l, e->req, e->req_len);
+        le_att_send(h, l, e->req, e->req_len);
     }
 
     if (e->gatt == G_DONE && !l->ready && (e->smp == SMP_DONE || e->bonded)) link_ready(h, l);

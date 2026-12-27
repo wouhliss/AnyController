@@ -1,0 +1,366 @@
+/* AnyController: Nintendo Switch 2 controllers (Joy-Con 2, Pro Controller 2).
+ *
+ * Bluetooth LE, but nothing in it is standard: no HID over GATT, and any try
+ * at standard pairing makes them hang up. They have
+ *
+ *   an advert     Nintendo's manufacturer data, with the product and the
+ *                 address of the host they belong to (none: pairing mode)
+ *   a command and a reply characteristic
+ *                 cmd 0x91 0x01 sub 0x00 len 0 0 data, answered in kind
+ *   their own pairing, through those commands: after it they call this
+ *                 console's address when a button is pressed. The link is
+ *                 not encrypted.
+ *   an input characteristic
+ *                 report 0x05, 63 bytes, the same for every model
+ *
+ * Protocol: ndeadly's switch2_controller_research. Order and choice of the
+ * start-up commands: joy2con and joycon2-dongle (both GPL-3.0-or-later), which
+ * were made on real controllers.
+ *
+ * The reports are read in profiles.c.
+ */
+#include "host_int.h"
+#include "log.h"
+#include "util.h"
+
+#include <string.h>
+
+#define CID_ATT        0x0004
+#define NINTENDO       0x0553       /* company id in the advert */
+#define VID_NINTENDO   0x057E
+#define PID_PRO        0x2069
+
+#define T_NS2_ATT      1500         /* before a request is repeated */
+#define T_NS2_CMD      1000
+#define NS2_TRIES         4
+#define NS2_MTU         185
+
+enum { N_START, N_MTU, N_CHARS, N_GATE, N_REPLY_ON, N_COMMANDS, N_INPUT_ON, N_DONE };
+
+/* Start-up commands, in order. */
+enum {
+    C_CAL_USER_1, C_CAL_FACTORY_1, C_CAL_USER_2, C_CAL_FACTORY_2,
+    C_PAIR_HOST, C_PAIR_KEY, C_PAIR_CHECK, C_PAIR_DONE,
+    C_FEATURES_SET, C_FEATURES_ON, C_LEDS, C_COUNT
+};
+
+static const uint32_t cal_addr[4] = { 0x1FC040, 0x0130A8, 0x1FC060, 0x0130E8 };
+
+/* Characteristics, least significant byte first as they are sent, and the
+ * handles every model has had so far. */
+static const uint8_t uuid_input[16]   = { 0xd2, 0x7f, 0xdf, 0x09, 0x8f, 0x11, 0x8f, 0x82,
+                                          0xad, 0x49, 0xfe, 0x89, 0xbe, 0xe9, 0x7d, 0xab };
+static const uint8_t uuid_command[16] = { 0x05, 0xf0, 0xe5, 0x4f, 0xa5, 0x1e, 0x44, 0xaf,
+                                          0x6c, 0x4e, 0xb7, 0x8e, 0xc9, 0x4a, 0x9d, 0x64 };
+static const uint8_t uuid_reply[16]   = { 0x6a, 0x83, 0x11, 0xb1, 0x15, 0x53, 0x0a, 0xa2,
+                                          0x36, 0x4d, 0xd8, 0xd9, 0x61, 0xa9, 0x65, 0xc7 };
+#define H_GATE     0x0005           /* the console writes 1 here first */
+#define H_INPUT    0x000A
+#define H_COMMAND  0x0014
+#define H_REPLY    0x001A
+
+/* ---- the advert ------------------------------------------------------------- */
+
+/* Whether this advert is a Switch 2 controller's, for us or in pairing mode.
+ * Returns 0: not one; 1: one that belongs to another host; 2: ours or free. */
+int ns2_advert(const host_t *h, const uint8_t *d, int n, uint16_t *pid, int *sync)
+{
+    static const uint8_t none[6];
+    int i;
+
+    for (i = 0; i + 1 < n && d[i] && i + 1 + d[i] <= n; i += 1 + d[i]) {
+        const uint8_t *v = d + i + 2;
+        if (d[i + 1] != 0xFF || d[i] < 1 + 18 || le16(v) != NINTENDO || le16(v + 5) != VID_NINTENDO) continue;
+        *pid = (uint16_t)le16(v + 7);
+        if (!profile_find(VID_NINTENDO, *pid)) return 0;
+        *sync = memcmp(v + 12, none, 6) == 0;
+        return *sync || memcmp(v + 12, h->bdaddr, 6) == 0 ? 2 : 1;
+    }
+    return 0;
+}
+
+void ns2_begin(link_t *l, uint16_t pid, int sync)
+{
+    l->le_s.ns2 = 1;
+    l->le_s.ns2_sync = sync;
+    l->pairing = sync;
+    l->vid = VID_NINTENDO;
+    l->pid = pid;
+    l->ids_known = 1;
+    l->prof = profile_find(VID_NINTENDO, pid);
+    if (l->prof->setup) l->prof->setup(l->pctx.bytes, l->vid, l->pid);
+}
+
+/* ---- sending ----------------------------------------------------------------- */
+
+static int command(host_t *h, link_t *l, uint8_t cmd, uint8_t sub, const uint8_t *data, int n)
+{
+    uint8_t q[3 + 8 + 32];
+
+    if (n > 32) return 0;
+    memset(q, 0, sizeof q);
+    q[0] = 0x52;                        /* write command */
+    put16(q + 1, l->le_s.ns2_command);
+    q[3] = cmd;
+    q[4] = 0x91;
+    q[5] = 0x01;                        /* over Bluetooth */
+    q[6] = sub;
+    q[8] = (uint8_t)n;
+    if (n) memcpy(q + 11, data, (size_t)n);
+    l->le_s.ns2_wait[0] = cmd;
+    l->le_s.ns2_wait[1] = sub;
+    return l2_send(h, l, CID_ATT, q, 11 + n);
+}
+
+/* Sends start-up command `i`, or returns 0 if this pad has no need of it. */
+static int start_command(host_t *h, link_t *l, int i)
+{
+    uint8_t d[20];
+
+    memset(d, 0, sizeof d);
+    switch (i) {
+    case C_CAL_USER_2: case C_CAL_FACTORY_2:
+        if (l->pid != PID_PRO) return 0;        /* a Joy-Con has one stick */
+        /* fall through */
+    case C_CAL_USER_1: case C_CAL_FACTORY_1:
+        d[0] = i == C_CAL_USER_1 || i == C_CAL_USER_2 ? 11 : 9;
+        d[1] = 0x7E;
+        put32(d + 4, cal_addr[i - C_CAL_USER_1]);
+        command(h, l, 0x02, 0x04, d, 8);
+        return 1;
+    case C_PAIR_HOST:
+        if (!l->le_s.ns2_sync) return 0;        /* it already belongs to this console */
+        d[1] = 2;                               /* it takes two addresses */
+        memcpy(d + 2, h->bdaddr, 6);
+        memcpy(d + 8, h->bdaddr, 6);
+        command(h, l, 0x15, 0x01, d, 14);
+        return 1;
+    case C_PAIR_KEY: case C_PAIR_CHECK:
+        /* The key and the challenge are ours to choose. Neither is used
+         * again: the link is not encrypted. */
+        if (!l->le_s.ns2_sync) return 0;
+        le_random(d + 1, 16);
+        command(h, l, 0x15, i == C_PAIR_KEY ? 0x04 : 0x02, d, 17);
+        return 1;
+    case C_PAIR_DONE:
+        if (!l->le_s.ns2_sync) return 0;
+        command(h, l, 0x15, 0x03, d, 1);
+        return 1;
+    case C_FEATURES_SET: case C_FEATURES_ON:
+        d[0] = l->pid == PID_PRO ? 0x27 : 0x37; /* what the Switch 2 itself asks for */
+        command(h, l, 0x0C, i == C_FEATURES_SET ? 0x02 : 0x04, d, 4);
+        return 1;
+    case C_LEDS:
+        d[0] = (uint8_t)(1u << ((l->out.player ? l->out.player : 1) - 1)) & 0x0F;
+        command(h, l, 0x09, 0x07, d, 8);
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static void write_handle(host_t *h, link_t *l, uint16_t handle)
+{
+    uint8_t q[5] = { 0x12, 0, 0, 0x01, 0x00 };
+
+    put16(q + 1, handle);
+    le_att_send(h, l, q, 5);
+}
+
+/* ---- start-up ------------------------------------------------------------------ */
+
+static void go(host_t *h, link_t *l, int state)
+{
+    le_link *e = &l->le_s;
+    uint8_t q[7];
+
+    e->ns2_state = state;
+    switch (state) {
+    case N_MTU:
+        q[0] = 0x02;
+        put16(q + 1, NS2_MTU);
+        le_att_send(h, l, q, 3);
+        break;
+    case N_CHARS:                       /* read by type: characteristic declarations */
+        q[0] = 0x08;
+        put16(q + 1, e->cursor);
+        put16(q + 3, 0xFFFF);
+        put16(q + 5, 0x2803);
+        le_att_send(h, l, q, 7);
+        break;
+    case N_GATE:
+        write_handle(h, l, H_GATE);
+        break;
+    case N_REPLY_ON:
+        write_handle(h, l, (uint16_t)(e->ns2_reply + 1));
+        break;
+    case N_INPUT_ON:
+        write_handle(h, l, (uint16_t)(e->ns2_input + 1));
+        break;
+    default:
+        break;
+    }
+}
+
+static void next_command(host_t *h, link_t *l, long now)
+{
+    le_link *e = &l->le_s;
+
+    e->ns2_tries = 0;
+    e->ns2_t = now;
+    while (e->ns2_cmd < C_COUNT && !start_command(h, l, e->ns2_cmd)) e->ns2_cmd++;
+    if (e->ns2_cmd >= C_COUNT) go(h, l, N_INPUT_ON);
+}
+
+static void chars_found(host_t *h, link_t *l)
+{
+    le_link *e = &l->le_s;
+
+    if (!e->ns2_input || !e->ns2_command || !e->ns2_reply)
+        log_line("le pad %s: not every characteristic found, using the usual handles", addr_str(l->addr));
+    if (!e->ns2_input) e->ns2_input = H_INPUT;
+    if (!e->ns2_command) e->ns2_command = H_COMMAND;
+    if (!e->ns2_reply) e->ns2_reply = H_REPLY;
+    go(h, l, N_GATE);
+}
+
+static void finished(host_t *h, link_t *l)
+{
+    db_rec *r = db_put(h, l->addr);     /* so that it is looked for when it goes away */
+
+    r->le = 1;
+    r->addr_type = l->le_s.addr_type;
+    r->vid = l->vid;
+    r->pid = l->pid;
+    db_save(h);
+    go(h, l, N_DONE);
+    link_ready(h, l);
+}
+
+/* The answer to our pending request. */
+void ns2_response(host_t *h, link_t *l, const uint8_t *d, int n)
+{
+    le_link *e = &l->le_s;
+    int err = d[0] == 0x01 && n >= 5 && d[1] == e->req[0];
+    int i;
+
+    if (!err && d[0] != e->req[0] + 1) return;
+    e->req_len = 0;
+    if (err) log_line("le pad %s: request %#04x refused in step %d (error %#04x)",
+                      addr_str(l->addr), d[1], e->ns2_state, d[4]);
+
+    switch (e->ns2_state) {
+    case N_MTU:
+        if (!err && n >= 3) e->mtu = (uint16_t)le16(d + 1);
+        e->cursor = 1;
+        go(h, l, N_CHARS);
+        break;
+    case N_CHARS:
+        if (err || n < 2 || d[1] < 7) {         /* the end of the list */
+            chars_found(h, l);
+            break;
+        }
+        for (i = 2; i + d[1] <= n; i += d[1]) {
+            uint16_t value = (uint16_t)le16(d + i + 3);
+            e->cursor = (uint16_t)(le16(d + i) + 1);
+            if (d[1] != 21) continue;           /* a 16-bit uuid */
+            if (memcmp(d + i + 5, uuid_input, 16) == 0) e->ns2_input = value;
+            else if (memcmp(d + i + 5, uuid_command, 16) == 0) e->ns2_command = value;
+            else if (memcmp(d + i + 5, uuid_reply, 16) == 0) e->ns2_reply = value;
+        }
+        if (e->ns2_input && e->ns2_command && e->ns2_reply) chars_found(h, l);
+        else go(h, l, N_CHARS);
+        break;
+    case N_GATE:                                /* fine if refused */
+        go(h, l, N_REPLY_ON);
+        break;
+    case N_REPLY_ON:
+        e->ns2_state = N_COMMANDS;
+        e->ns2_cmd = 0;
+        next_command(h, l, now_ms());
+        break;
+    case N_INPUT_ON:
+        if (err) link_disconnect(h, l, "it would not send its input");
+        else finished(h, l);
+        break;
+    default:
+        break;
+    }
+}
+
+static void on_reply(host_t *h, link_t *l, const uint8_t *d, int n)
+{
+    le_link *e = &l->le_s;
+    int i = e->ns2_cmd;
+
+    if (e->ns2_state != N_COMMANDS || n < 8 || d[0] != e->ns2_wait[0] || d[3] != e->ns2_wait[1]) return;
+
+    if (i <= C_CAL_FACTORY_2) {                 /* length, 3 unused, address, data */
+        int user = i == C_CAL_USER_1 || i == C_CAL_USER_2;
+        const uint8_t *cal = d + 16;
+        if (n < 16 + 9) {
+            log_line("le pad %s: short calibration", addr_str(l->addr));
+        } else if (le16(d + 12) != (cal_addr[i] & 0xFFFF)) {
+            return;                             /* a late answer to another read */
+        } else if (!user) {
+            ns2_calibration(l->pctx.bytes, i > C_CAL_FACTORY_1, cal, 0);
+        } else if (n >= 16 + 11 && cal[0] == 0xB2 && cal[1] == 0xA1) {
+            ns2_calibration(l->pctx.bytes, i > C_CAL_FACTORY_1, cal + 2, 1);
+        }
+    } else if (d[1] != 0x01) {
+        log_line("le pad %s: command %#04x/%#04x refused", addr_str(l->addr), d[0], d[3]);
+    } else if (i == C_PAIR_DONE) {
+        log_line("le pad %s: paired with this console", addr_str(l->addr));
+    }
+    e->ns2_cmd++;
+    next_command(h, l, now_ms());
+}
+
+void ns2_notification(host_t *h, link_t *l, uint16_t handle, const uint8_t *d, int n)
+{
+    le_link *e = &l->le_s;
+    uint8_t rep[80];
+
+    if (handle == e->ns2_reply) {
+        on_reply(h, l, d, n);
+    } else if (handle == e->ns2_input && n > 0) {
+        if (n > (int)sizeof rep - 1) n = (int)sizeof rep - 1;
+        rep[0] = 0x05;
+        memcpy(rep + 1, d, (size_t)n);
+        link_input(h, l, rep, n + 1);
+    }
+}
+
+void ns2_step(host_t *h, link_t *l, long now)
+{
+    le_link *e = &l->le_s;
+
+    if (e->ns2_state == N_START) {
+        e->mtu = 23;
+        go(h, l, N_MTU);
+    } else if (e->ns2_state == N_COMMANDS) {
+        if (now - e->ns2_t < T_NS2_CMD) return;
+        if (++e->ns2_tries < NS2_TRIES) {       /* it or its answer went astray */
+            e->ns2_t = now;
+            start_command(h, l, e->ns2_cmd);
+            return;
+        }
+        /* None of them is vital: without its calibration or its pairing the
+         * pad still plays. */
+        log_line("le pad %s: no answer to command %#04x/%#04x, going on without it",
+                 addr_str(l->addr), e->ns2_wait[0], e->ns2_wait[1]);
+        e->ns2_cmd++;
+        next_command(h, l, now);
+    } else if (e->ns2_state != N_DONE && e->req_len && now - e->t_req > T_NS2_ATT) {
+        if (e->req_tries >= NS2_TRIES) link_disconnect(h, l, "GATT not answered");
+        else le_att_send(h, l, e->req, e->req_len);
+    }
+}
+
+/* The command the Switch 2 sends its controllers when it goes to sleep. */
+int ns2_power_off(host_t *h, link_t *l)
+{
+    static const uint8_t zero[12];
+
+    return l->le_s.ns2_state == N_DONE && command(h, l, 0x06, 0x02, zero, 12);
+}

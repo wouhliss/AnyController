@@ -112,6 +112,8 @@
 #define T_SILENT        3000    /* ... and one that only reports changes */
 #define T_AWAY_CLASSIC 600000   /* a paired pad switched off is waited for this long (it can still be paired anew) */
 #define T_AWAY_LE       60000   /* ... an LE one: waiting means scanning, which costs the other pads air time */
+#define T_LE_OFF         5000   /* an LE pad switched off is not taken back for this long, */
+#define T_LE_OFF_MORE    3000   /* ... nor until it has been quiet for this long */
 #define T_OWN_LATE      10000   /* the end of a link of ours, already given up on, may still come */
 #define T_RESCUE        10000   /* a call taken for the system must connect within this */
 #define RESCUE_TRIES        3
@@ -206,6 +208,13 @@ typedef struct {
     uint16_t map_handle;
     uint8_t map[1024];
     int map_len;
+
+    /* AnyController: a Nintendo Switch 2 controller, see ns2.c. */
+    int ns2, ns2_sync;              /* it is one; it was in pairing mode */
+    int ns2_state, ns2_cmd, ns2_tries;
+    long ns2_t;
+    uint8_t ns2_wait[2];            /* the command whose reply is awaited */
+    uint16_t ns2_input, ns2_command, ns2_reply;     /* handles */
 } le_link;
 
 typedef struct {
@@ -359,6 +368,11 @@ struct host {
     int rescue_tries;
     unsigned char left_addr[6]; /* the last call left to the system, */
     long left_at;               /* ... and when; 0: none */
+    struct {                    /* LE pads just switched off: not taken back at once */
+        unsigned char addr[6];
+        long until;
+    } le_off[HOST_MAX_PADS];
+    int le_off_next;
     link_t *asked;              /* the link a "still there?" question is about */
 };
 
@@ -405,5 +419,15 @@ void le_poll(host_t *h, long now);
 void le_shutdown(host_t *h);
 void le_on_create_status(host_t *h, int status);
 int  le_send_report(host_t *h, link_t *l, const unsigned char *rep, int len);
+void le_att_send(host_t *h, link_t *l, const uint8_t *req, int n);
+void le_random(uint8_t *out, int n);
+
+/* ns2.c */
+int  ns2_advert(const host_t *h, const uint8_t *d, int n, uint16_t *pid, int *sync);
+void ns2_begin(link_t *l, uint16_t pid, int sync);
+void ns2_response(host_t *h, link_t *l, const uint8_t *d, int n);
+void ns2_notification(host_t *h, link_t *l, uint16_t handle, const uint8_t *d, int n);
+void ns2_step(host_t *h, link_t *l, long now);
+int  ns2_power_off(host_t *h, link_t *l);
 
 #endif

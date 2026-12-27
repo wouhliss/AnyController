@@ -1960,14 +1960,6 @@ static void link_step(host_t *h, link_t *l, long now)
         }
         if (!l->used) return;
     }
-    if (l->le) {
-        le_step(h, l, now);
-        return;
-    }
-    if (!l->connected) {
-        if (now - l->t_create > T_CONN_TIMEOUT) link_disconnect(h, l, "no connection");
-        return;
-    }
     if (l->off_at) {                    /* AnyController: see host_power_off() */
         if (!l->disconnecting && now - l->off_at >= T_POWER_OFF)
             link_disconnect(h, l, "switched off");
@@ -1977,6 +1969,14 @@ static void link_step(host_t *h, link_t *l, long now)
             log_line("pad %s: end of its link not seen, let go anyway", addr_str(l->addr));
             link_free(h, l);
         }
+        return;
+    }
+    if (l->le) {
+        le_step(h, l, now);
+        return;
+    }
+    if (!l->connected) {
+        if (now - l->t_create > T_CONN_TIMEOUT) link_disconnect(h, l, "no connection");
         return;
     }
     if (l->disconnecting) return;
@@ -2466,9 +2466,14 @@ void host_power_off(host_t *h, int slot)
     if (slot < 0 || slot >= HOST_MAX_PADS) return;
     l = &h->links[slot];
     if (!l->used || l->disconnecting || l->off_at) return;
-    if (l->connected && l->ready)
+    if (l->le) {                        /* it may go on advertising for a moment */
+        memcpy(h->le_off[h->le_off_next].addr, l->addr, 6);
+        h->le_off[h->le_off_next].until = now_ms() + T_LE_OFF;
+        h->le_off_next = (h->le_off_next + 1) % HOST_MAX_PADS;
+    }
+    if (l->connected && l->ready && !l->le_s.ns2)
         n = profile_power_off(l->prof, l->pctx.bytes, buf + 1, (int)sizeof buf - 1);
-    if (n > 0 && send_report(h, l, buf, n)) {
+    if (n > 0 ? send_report(h, l, buf, n) : l->connected && l->le_s.ns2 && ns2_power_off(h, l)) {
         /* The link is not ended at once: that could drop the command before
          * it is on the air. link_step() ends it if the pad does not. */
         log_line("pad %s: told to switch off", addr_str(l->addr));

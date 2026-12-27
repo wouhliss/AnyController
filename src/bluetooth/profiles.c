@@ -821,6 +821,119 @@ static int joycon_init(void *ctx, int step, const pad_output *o, uint8_t *b, int
     return step == 0 ? switch_subcmd(c, 0x02, none, 0, b, max) : switch_init(c, step - 1, o, b, max);
 }
 
+/* ---- Nintendo Switch 2 controllers (AnyController) ----------------------------
+ *
+ * Report 0x05, after the report id: [4..6] the same three button bytes as the
+ * Switch 1 report 0x30 has at [3..5], plus C as 0x40 of the middle one,
+ * [7] GR GL, [10..12] left stick, [13..15] right stick, [31..32] battery in mV.
+ *
+ * They are turned into that Switch 1 report, sticks calibrated, and read by the
+ * parsers above, so the two generations behave the same, pairs included. How
+ * they are connected and started: ns2.c. */
+
+static const uint16_t ns2_joycon_ids[][2] = {
+    { 0x057E, 0x2067 },     /* Joy-Con 2 (L) */
+    { 0x057E, 0x2066 },     /* Joy-Con 2 (R) */
+};
+static const uint16_t ns2_pro_ids[][2] = {
+    { 0x057E, 0x2069 },     /* Switch 2 Pro Controller */
+};
+
+typedef struct {
+    joycon_ctx jc;                  /* first: joycon_parse and switch_parse use it */
+    int joycon;
+    struct { int16_t mid[2], up[2], down[2]; uint8_t set; } cal[2];
+} ns2_ctx;
+
+static void ns2_setup(void *ctx, uint16_t vid, uint16_t pid)
+{
+    ns2_ctx *c = ctx;
+    int s, a;
+
+    (void)vid;
+    c->joycon = pid != 0x2069;
+    c->jc.right = pid == 0x2066;
+    c->jc.sw.pid = pid;
+    for (s = 0; s < 2; s++)
+        for (a = 0; a < 2; a++) {
+            c->cal[s].mid[a] = 2048;
+            c->cal[s].up[a] = c->cal[s].down[a] = 1500;
+        }
+}
+
+static void ns2_pair12(const uint8_t *d, int v[2])
+{
+    v[0] = d[0] | (d[1] & 0x0F) << 8;
+    v[1] = d[1] >> 4 | d[2] << 4;
+}
+
+void ns2_calibration(void *ctx, int stick, const uint8_t d[9], int user)
+{
+    ns2_ctx *c = ctx;
+    int mid[2], up[2], down[2], a;
+
+    if (c->cal[stick].set > user) return;       /* the user's came first */
+    ns2_pair12(d, mid);
+    ns2_pair12(d + 3, up);
+    ns2_pair12(d + 6, down);
+    for (a = 0; a < 2; a++)                     /* blank or garbage */
+        if (mid[a] < 1000 || mid[a] > 3100 || up[a] < 500 || up[a] > 2500 || down[a] < 500 || down[a] > 2500) {
+            log_line("switch 2 pad: no usable %s calibration for stick %d", user ? "user" : "factory", stick + 1);
+            return;
+        }
+    for (a = 0; a < 2; a++) {
+        c->cal[stick].mid[a] = (int16_t)mid[a];
+        c->cal[stick].up[a] = (int16_t)up[a];
+        c->cal[stick].down[a] = (int16_t)down[a];
+    }
+    c->cal[stick].set = (uint8_t)(user + 1);
+}
+
+/* One stick, calibrated and in the units switch_sticks() expects. */
+static void ns2_stick(const ns2_ctx *c, int stick, const uint8_t *from, uint8_t *to)
+{
+    int v[2], a;
+
+    ns2_pair12(from, v);
+    for (a = 0; a < 2; a++) {
+        int off = v[a] - c->cal[stick].mid[a];
+        v[a] = 2048 + off * SWITCH_STICK_RANGE / (off >= 0 ? c->cal[stick].up[a] : c->cal[stick].down[a]);
+        v[a] = v[a] < 0 ? 0 : v[a] > 4095 ? 4095 : v[a];
+    }
+    to[0] = (uint8_t)v[0];
+    to[1] = (uint8_t)(v[0] >> 8 | (v[1] & 0x0F) << 4);
+    to[2] = (uint8_t)(v[1] >> 4);
+}
+
+static int ns2_parse(void *ctx, const uint8_t *rep, int n, pad_state *st)
+{
+    ns2_ctx *c = ctx;
+    const uint8_t *d = rep + 1;
+    uint8_t r[12] = { 0x30 };
+    int mv, got;
+
+    if (rep[0] != 0x05 || n < 1 + 33) return PARSE_NONE;
+    mv = d[31] | d[32] << 8;
+    r[2] = (uint8_t)((mv >= 4000 ? 4 : mv >= 3850 ? 3 : mv >= 3700 ? 2 : mv >= 3500 ? 1 : 0) << 5);
+    r[3] = d[4];
+    r[4] = d[5] & 0x3F;
+    r[5] = d[6];
+    /* A Joy-Con has its own stick on its own side, calibrated as its first. */
+    ns2_stick(c, 0, d + 10, r + 6);
+    ns2_stick(c, c->joycon ? 0 : 1, d + 13, r + 9);
+
+    got = c->joycon ? joycon_parse(ctx, r, sizeof r, st) : switch_parse(ctx, r, sizeof r, st);
+    if (got != PARSE_NONE && (d[5] & 0x40)) {   /* C: what a right Joy-Con lacks */
+        if (c->joycon) {
+            st->buttons |= PAD_CREATE;
+            st->half_buttons |= PAD_TOUCHPAD;
+        } else {
+            st->buttons |= PAD_TOUCHPAD;
+        }
+    }
+    return got;
+}
+
 /* ---- Nintendo Wii U Pro Controller and Wii Remote ---------------------------
  *
  * As wiibrew and Linux's hid-wiimote describe them. Output reports (on the
@@ -987,6 +1100,8 @@ static const pad_profile k_profiles[] = {
     { "Xbox",        IDS(xbox_ids),   xbox_parse,   xbox_output, NULL,        0, 0, xbox_setup, 0 },
     { "Switch Pro",  IDS(switch_ids), switch_parse, NULL,        switch_init, 1, 0, switch_setup, 0 },
     { "Joy-Con",     IDS(joycon_ids), joycon_parse, NULL,        joycon_init, 1, 0, joycon_setup, 0 },
+    { "Joy-Con 2",   IDS(ns2_joycon_ids), ns2_parse, NULL,       NULL,        1, 0, ns2_setup, 0 },
+    { "Switch 2 Pro", IDS(ns2_pro_ids), ns2_parse, NULL,         NULL,        1, 0, ns2_setup, 0 },
     { "Wii",         IDS(wii_ids),    wii_parse,    NULL,        wii_init,    1, 0, NULL, 0 },
 };
 

@@ -159,7 +159,8 @@ static void place(int slot)
     p->typed = true;
     p->side = p->state.joycon;
     if (p->side) {
-        snprintf(p->name, sizeof(p->name), "Joy-Con (%c)", p->side == JOYCON_LEFT ? 'L' : 'R');
+        snprintf(p->name + strlen(p->name), sizeof(p->name) - strlen(p->name), " (%c)",
+                 p->side == JOYCON_LEFT ? 'L' : 'R');
         for (int i = 0; i < HOST_MAX_PADS; i++) {
             const Pad *q = &pads[i];
             if (i != slot && q->used && q->side && q->side != p->side && q->partner < 0 && !q->alone) {
