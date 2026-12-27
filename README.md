@@ -62,7 +62,7 @@ The PS5 asks who is playing, as with a new DualSense. Buttons go **by position**
 
 With a Bluetooth controller:
 
-- **Circle in the user picker switches it off**, like a DualSense. Press a button on it to connect it again.
+- **Circle in the user picker switches it off**, like a DualSense, and so does turning it off from the PS5 menu. Press a button on it to connect it again.
 - **To pick another user later,** hold − and + (Create and Options) for 2 seconds.
 
 If a game doesn't react to the new controller, give it another user than the DualSense's.
@@ -74,7 +74,7 @@ There is no pairing menu. While the PS5 is awake, AnyController looks for contro
 - **Several controllers:** pair them one after another, each within a minute of the last. Later on, put down the Bluetooth controllers already connected for 10 seconds first: searching slows them down, so it isn't done while someone is playing.
 - **Any controller in pairing mode nearby is picked up**, including one you meant to pair with something else.
 - **Pairings last until the payload stops** (Switch 2 controllers keep theirs). Until then a controller that was switched off reconnects when switched on. After 10 minutes off it may need pairing again.
-- **Switching a controller off:** it is switched off when the payload stops and when the PS5 goes to rest mode. Disconnecting it from the PS5 menu should do the same (not confirmed on a console yet). On a Switch Pro Controller you can also press the sync button once.
+- **Switching a controller off:** it is switched off when the payload stops and when the PS5 goes to rest mode. Turning it off from the PS5 menu does the same (not confirmed on a console yet). On a Switch Pro Controller you can also press the sync button once.
 - **Turning Bluetooth off:** create an empty file `/data/anycontroller/no_bluetooth` and send the payload again. USB controllers keep working.
 - **Problems:** the log is `/data/anycontroller/bluetooth.log`. It contains your controllers' Bluetooth addresses.
 
@@ -94,7 +94,7 @@ The Joy-Con charging grip only charges them: they connect over Bluetooth. The Ga
 
 Joy-Con 2 and the Switch 2 Pro Controller connect over Bluetooth only; a cable just charges them. Hold the sync button until the lights run. They pair, split and join like the first Joy-Cons, and a Joy-Con of each generation can be paired together. C is the touchpad click, or Create on a right Joy-Con 2 used alone. GL and GR do nothing.
 
-**Pairing one with the PS5 takes it off your Switch 2.** The controller remembers whose it is. To use it with the Switch 2 again, attach it to the console, or for the Pro Controller connect its cable. Unlike other controllers, it still reconnects after the payload has been sent again.
+**Pairing one with the PS5 takes it off your Switch 2.** The controller remembers whose it is. To use it with the Switch 2 again, attach it to the console, or for the Pro Controller connect its cable. **Paired once, a button press reconnects it**, for 10 minutes after it was switched off, the payload was sent or the PS5 woke up. After that it is only noticed now and then, so it can take a few presses. It stays paired when the payload is sent again.
 
 ### Test versions
 

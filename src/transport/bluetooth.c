@@ -3,6 +3,7 @@
  */
 
 #include "../../include/transport/bluetooth.h"
+#include "../../include/console_log.h"
 #include "../../include/controller.h"
 #include "../../include/pad_convert.h"
 #include "../../include/players.h"
@@ -67,6 +68,12 @@
 #define SIGN_IN_MS        15000     /* from Cross to a new user signed in */
 #define PICKED_MS         4000      /* from Cross to its user in front, if that is a change */
 
+/* Better than all of that is the PS5's own log, where it says to whom it gives
+ * a controller. Once it has, nothing is worked out any more. A controller that
+ * had a user and is left without one for this long was switched off from the
+ * PS5's menu, or its user signed out. */
+#define ORPHAN_MS         1500
+
 /* Circle in the user picker switches a DualSense off, so it does the same
  * here: the PS5 gets this long to see the button first. */
 #define CANCEL_MS         200
@@ -114,6 +121,8 @@ typedef struct {
     int       sent_n;           /* sent() */
     uint32_t  sent;
     bool      sure;             /* user is known, not supposed */
+    long      orphan_ms;        /* the PS5 took its user away, 0: no */
+    bool      gone;             /* the PS5 disconnected it */
     long      ps_ms;            /* last pressed, 0: never */
     long      picked_ms, cross_ms;  /* Cross: first and last time since the picker, 0: not yet */
     long      cancel_ms;        /* Circle in the picker, 0: no */
@@ -144,7 +153,8 @@ static void give_vpad(int slot)
     p->refused_since = 0;
     p->user = 0;                /* a new one belongs to nobody: the PS5 asks */
     p->sure = false;
-    p->ps_ms = p->picked_ms = p->cross_ms = p->cancel_ms = 0;
+    p->ps_ms = p->picked_ms = p->cross_ms = p->cancel_ms = p->orphan_ms = 0;
+    p->gone = false;
     p->vpad = vpad_create(VPAD_DEFAULT_USER);
     if (!p->vpad) {
         log_show("slot %d: the PS5 refused a virtual DualSense (errno %d)", slot, errno);
@@ -187,6 +197,8 @@ static void part(int slot, int keep)
         pads[keep].refused_since = pads[gone].refused_since;
         pads[keep].user = pads[gone].user;
         pads[keep].sure = pads[gone].sure;
+        pads[keep].orphan_ms = pads[gone].orphan_ms;
+        pads[keep].gone = pads[gone].gone;
         pads[keep].ps_ms = pads[gone].ps_ms;
         pads[keep].picked_ms = pads[gone].picked_ms;
         pads[keep].cross_ms = pads[gone].cross_ms;
@@ -472,7 +484,7 @@ static void switch_off(int slot)
     host_power_off(host, slot);
 }
 
-/* The PS5 took a virtual DualSense away, or its user picker was left with
+/* The PS5 disconnected a virtual DualSense, or its user picker was left with
  * Circle: the controller is switched off too, as a DualSense would be. */
 static void follow_removed_pads(long now)
 {
@@ -485,6 +497,11 @@ static void follow_removed_pads(long now)
             log_line("slot %d: no user picked, switching the controller off", i);
             hooks.notify("%s switched off: no user was picked. Press a button on it to try again",
                          p->partner >= 0 ? "Joy-Con pair" : p->name);
+            switch_off(i);
+        } else if (p->gone || (p->orphan_ms && now - p->orphan_ms >= ORPHAN_MS)) {
+            log_line("slot %d: %s, switching the controller off", i,
+                     p->gone ? "disconnected by the PS5" : "left without a user by the PS5");
+            hooks.notify("%s switched off", p->partner >= 0 ? "Joy-Con pair" : p->name);
             switch_off(i);
         } else if (p->refused_since && now - p->refused_since >= VPAD_GONE_MS) {
             log_line("slot %d: disconnected by the console, switching the controller off", i);
@@ -510,6 +527,58 @@ static void set_user(int slot, int32_t user, bool sure, const char *why)
         return;
     pads[slot].user = user;
     log_line("slot %d: user %#x (%s)", slot, (unsigned)user, why);
+}
+
+static bool told_by_ps5;        /* its log names the owners */
+
+static void read_console_log(long now)
+{
+    static int shown;
+    static const char *source;
+    static bool told;
+    uint32_t devices[HOST_MAX_PADS];
+    int slots[HOST_MAX_PADS], n = 0;
+    ConsoleNews news;
+
+    for (int i = 0; i < HOST_MAX_PADS; i++)
+        if (pads[i].used && pads[i].vpad) {
+            devices[n] = (uint32_t)pads[i].vpad->handle;
+            slots[n++] = i;
+        }
+    if (!n) {
+        if (console_log_source())
+            console_log_close();
+        return;
+    }
+    while (console_log_next(devices, n, &news)) {
+        Pad *p = NULL;
+        int slot = -1;
+
+        for (int i = 0; i < n; i++)
+            if (devices[i] == news.device) {
+                slot = slots[i];
+                p = &pads[slot];
+            }
+        if (ANYCONTROLLER_DEBUG && shown < 150) {
+            shown++;
+            log_line("PS5 on slot %d: %.170s", slot, news.line);
+        }
+        if (news.event == CONSOLE_GONE) {
+            p->gone = true;
+        } else if (news.event == CONSOLE_OWNER) {
+            told_by_ps5 = true;
+            if (news.user)
+                p->orphan_ms = 0;
+            else if (p->user && p->sure)
+                p->orphan_ms = now;
+            set_user(slot, news.user, news.user != 0, "says the PS5");
+        }
+    }
+    if (!told || source != console_log_source()) {
+        told = true;
+        source = console_log_source();
+        log_line("the PS5's log: %s", source ? source : "not to be had, players are worked out");
+    }
 }
 
 /* Which of our controllers a change comes from: the one that pressed the button
@@ -608,6 +677,10 @@ static void show_players(long now)
     for (int i = 0; i < PLAYERS_MAX; i++)
         if (cur.user[i] && !player_number(&last, cur.user[i]))
             joined = cur.user[i];
+    if (told_by_ps5) {
+        joined = 0;
+        last = cur;
+    }
     if (joined && (slot = by_cross(now, SIGN_IN_MS)) >= 0)
         set_user(slot, joined, true, "signed in");
     if (cur.front != last.front && player_number(&cur, cur.front)) {
@@ -618,7 +691,7 @@ static void show_players(long now)
     }
     for (int i = 0; i < HOST_MAX_PADS; i++) {
         Pad *p = &pads[i];
-        if (!p->used || !p->vpad)
+        if (!p->used || !p->vpad || told_by_ps5)
             continue;
         if (p->user && !player_number(&cur, p->user))
             set_user(i, 0, false, "signed out");
@@ -684,6 +757,7 @@ static void close_chip(void)
     remove_pads();
     host_close(host);
     remove_pads();
+    console_log_close();
     host = NULL;
     state = BT_OFF;
 }
@@ -744,7 +818,7 @@ void bt_init(const BtHooks *h)
         log_screen(show_line);
     /* Pairings last for one run, as in AnyPad PS5: keys left over from an
      * earlier run are what its author found pads failing to reconnect on. */
-    unlink(DB_PATH);
+    host_store_prune(DB_PATH);
     disabled = access(OFF_FLAG, F_OK) == 0;
     if (disabled)
         log_line("%s exists: Bluetooth is not used", OFF_FLAG);
@@ -778,6 +852,7 @@ bool bt_poll(int wait_ms)
 
     search(now_ms());
     host_poll(host, wait_ms);
+    read_console_log(now_ms());
     follow_removed_pads(now_ms());
     show_players(now_ms());
 
@@ -792,7 +867,7 @@ bool bt_poll(int wait_ms)
 void bt_shutdown(void)
 {
     close_chip();
-    unlink(DB_PATH);
+    host_store_prune(DB_PATH);
     log_line("stopped");
     log_close();
 }

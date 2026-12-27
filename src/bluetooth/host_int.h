@@ -114,6 +114,9 @@
 #define T_AWAY_LE       60000   /* ... an LE one: waiting means scanning, which costs the other pads air time */
 #define T_LE_OFF         5000   /* an LE pad switched off is not taken back for this long, */
 #define T_LE_OFF_MORE    3000   /* ... nor until it has been quiet for this long */
+#define T_LE_OFF_MAX    15000   /* ... but for this long at most: its owner may be pressing its buttons */
+#define T_LE_OFF_DONE    1500   /* the same for one that did switch off: a button brings it back at once */
+#define T_AWAY_LE_SLOW 600000   /* a Switch 2 pad is waited for this long, after T_AWAY_LE with little air time */
 #define T_OWN_LATE      10000   /* the end of a link of ours, already given up on, may still come */
 #define T_RESCUE        10000   /* a call taken for the system must connect within this */
 #define RESCUE_TRIES        3
@@ -326,6 +329,7 @@ struct host {
     long le_rest_until;
     int le_irk_ok;
     int le_scanning, le_scan_want;
+    int le_scan_pace;           /* AnyController: 1 all the time, 2 a tenth of it */
     long t_scan;
     link_t *dhkey_owner;            /* the link a DHKey is being made for */
 
@@ -379,7 +383,8 @@ struct host {
     long left_at;               /* ... and when; 0: none */
     struct {                    /* LE pads just switched off: not taken back at once */
         unsigned char addr[6];
-        long until;
+        long until, since;
+        int done;               /* it ended its link itself: it is off */
     } le_off[HOST_MAX_PADS];
     int le_off_next;
     struct { unsigned char addr[6]; uint8_t used, n; } ns2_tries[HOST_MAX_PADS];    /* see ns2.c */
@@ -440,6 +445,7 @@ void ns2_response(host_t *h, link_t *l, const uint8_t *d, int n);
 void ns2_notification(host_t *h, link_t *l, uint16_t handle, const uint8_t *d, int n);
 void ns2_step(host_t *h, link_t *l, long now);
 int  ns2_first_piece(host_t *h, link_t *l);
+int  ns2_known(const db_rec *d);        /* a paired pad that is a Switch 2 controller */
 const char *pad_label(const link_t *l);     /* host.c: for messages */
 int  ns2_power_off(host_t *h, link_t *l);
 

@@ -60,6 +60,11 @@ int  host_set_output(host_t *h, int slot, const pad_output *out);
  * paired: switched on again, it reconnects. */
 void host_power_off(host_t *h, int slot);
 
+/* AnyController: drops the pairings of a store but those of Switch 2
+ * controllers. These have no key that could go stale: they keep this console's
+ * address, and call it when a button is pressed. */
+void host_store_prune(const char *path);
+
 /* AnyController: shows on the pad which player it is, 1 to 4, or 0 for none
  * yet. */
 void host_set_player(host_t *h, int slot, int player);

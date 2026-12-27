@@ -108,6 +108,11 @@ int ns2_advert(const host_t *h, const uint8_t *d, int n, uint16_t *pid, int *syn
     return 0;
 }
 
+int ns2_known(const db_rec *d)
+{
+    return d->le && d->vid == VID_NINTENDO && (d->pid == 0x2066 || d->pid == 0x2067 || d->pid == PID_PRO);
+}
+
 /* Which of the packet sizes a pad is on. */
 static uint8_t *try_of(host_t *h, const uint8_t *addr)
 {

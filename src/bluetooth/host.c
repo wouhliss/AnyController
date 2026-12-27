@@ -146,6 +146,14 @@ void link_free(host_t *h, link_t *l)
         h->own_gone_at[h->own_gone_next & 3] = now_ms();
         h->own_gone[h->own_gone_next++ & 3] = l->handle + 1;
         if (db_find(h, l->addr) || l->le) h->away_since = now_ms();
+        if (l->le_s.ns2 && l->off_at && !l->disconnecting) {    /* AnyController: it did as it was told */
+            int i;
+            for (i = 0; i < HOST_MAX_PADS; i++)
+                if (memcmp(h->le_off[i].addr, l->addr, 6) == 0) {
+                    h->le_off[i].done = 1;
+                    h->le_off[i].until = now_ms() + T_LE_OFF_DONE;
+                }
+        }
     }
     if (h->asked == l) h->asked = NULL;
     if (l->announced && h->ev.on_disconnect) h->ev.on_disconnect(h->ev.ud, slot_of(h, l));
@@ -252,6 +260,34 @@ static void db_load(host_t *h)
     }
     fclose(f);
     log_line("store: %d paired pad(s)", h->ndb);
+}
+
+/* AnyController: see host.h. */
+void host_store_prune(const char *path)
+{
+    unsigned char r[8 + DB_MAX * DB_REC], keep[sizeof r];
+    size_t n = 0, k = 8, at;
+    FILE *f = fopen(path, "rb");
+
+    if (!f) return;
+    n = fread(r, 1, sizeof r, f);
+    fclose(f);
+    remove(path);
+    if (n < 8 || memcmp(r, DB_MAGIC, 8) != 0) return;
+    memcpy(keep, r, 8);
+    for (at = 8; at + DB_REC <= n; at += DB_REC) {
+        db_rec d;
+        memset(&d, 0, sizeof d);
+        d.vid = (uint16_t)le16(r + at + 23);
+        d.pid = (uint16_t)le16(r + at + 25);
+        d.le = r[at + 27];
+        if (!ns2_known(&d)) continue;
+        memcpy(keep + k, r + at, DB_REC);
+        k += DB_REC;
+    }
+    if (k == 8 || !(f = fopen(path, "wb"))) return;
+    fwrite(keep, 1, k, f);
+    fclose(f);
 }
 
 db_rec *db_put(host_t *h, const unsigned char *addr)
@@ -2506,6 +2542,8 @@ void host_power_off(host_t *h, int slot)
     if (l->le) {                        /* it may go on advertising for a moment */
         memcpy(h->le_off[h->le_off_next].addr, l->addr, 6);
         h->le_off[h->le_off_next].until = now_ms() + T_LE_OFF;
+        h->le_off[h->le_off_next].since = now_ms();
+        h->le_off[h->le_off_next].done = 0;
         h->le_off_next = (h->le_off_next + 1) % HOST_MAX_PADS;
     }
     if (l->connected && l->ready && !l->le_s.ns2)
