@@ -10,8 +10,12 @@
  *   their own pairing, through those commands: after it they call this
  *                 console's address when a button is pressed. The link is
  *                 not encrypted.
- *   an input characteristic
- *                 report 0x05, 63 bytes, the same for every model
+ *   two input characteristics
+ *                 report 0x05, 63 bytes, the same for every model, and the
+ *                 model's own (0x07, 0x08 or 0x09), which the console uses.
+ *                 Some controllers accept to send the first and never do:
+ *                 they are then started as the console would, and asked for
+ *                 the second.
  *
  * Protocol: ndeadly's switch2_controller_research. Order and choice of the
  * start-up commands: joy2con and joycon2-dongle (both GPL-3.0-or-later), which
@@ -33,17 +37,21 @@
 #define T_NS2_ATT      1500         /* before a request is repeated */
 #define T_NS2_CMD      1000
 #define NS2_TRIES         4
-#define T_NS2_MUTE     2000         /* ready but no input: it is asked again */
-#define NS2_MUTE_TRIES    3
+#define T_NS2_MUTE     1500         /* ready but no input: another way is tried */
+#define NS2_MUTE_TRIES    2
 #define NS2_MTU         185
 
-enum { N_START, N_MTU, N_CHARS, N_GATE, N_REPLY_ON, N_COMMANDS, N_RATE, N_INPUT_ON, N_DONE };
+enum { N_START, N_MTU, N_CHARS, N_GATE, N_REPLY_ON, N_COMMANDS, N_RATE, N_INPUT_ON,
+       N_OWN_RATE, N_OWN_ON, N_DONE };
 
 /* Start-up commands, in order. */
 enum {
     C_CAL_USER_1, C_CAL_FACTORY_1, C_CAL_USER_2, C_CAL_FACTORY_2,
     C_PAIR_HOST, C_PAIR_KEY, C_PAIR_CHECK, C_PAIR_DONE,
-    C_FEATURES_SET, C_FEATURES_ON, C_LEDS, C_LEDS_STEADY, C_COUNT
+    C_FEATURES_SET, C_FEATURES_ON, C_LEDS, C_LEDS_STEADY,
+    C_CONSOLE,              /* from here on only for pads silent after the ones above */
+    C_FIRMWARE = C_CONSOLE, C_07_01, C_16_01, C_11_03, C_0A_08, C_11_01, C_REPORT, C_FEATURES_ON_2,
+    C_COUNT
 };
 
 static const uint32_t cal_addr[4] = { 0x1FC040, 0x0130A8, 0x1FC060, 0x0130E8 };
@@ -56,8 +64,17 @@ static const uint8_t uuid_command[16] = { 0x05, 0xf0, 0xe5, 0x4f, 0xa5, 0x1e, 0x
                                           0x6c, 0x4e, 0xb7, 0x8e, 0xc9, 0x4a, 0x9d, 0x64 };
 static const uint8_t uuid_reply[16]   = { 0x6a, 0x83, 0x11, 0xb1, 0x15, 0x53, 0x0a, 0xa2,
                                           0x36, 0x4d, 0xd8, 0xd9, 0x61, 0xa9, 0x65, 0xc7 };
+static const uint8_t uuid_own[3][16] = {
+    /* Joy-Con 2 (L) */                 { 0x2a, 0xa3, 0x41, 0xb2, 0x1c, 0xa8, 0x16, 0xa7,
+                                          0x32, 0x4d, 0x54, 0x73, 0xb5, 0xbb, 0x1b, 0xcc },
+    /* Joy-Con 2 (R) */                 { 0x42, 0xf4, 0x2b, 0x14, 0x67, 0x8b, 0x0c, 0xb2,
+                                          0xca, 0x4c, 0xfc, 0x2f, 0x1e, 0xe0, 0xa9, 0xd5 },
+    /* Pro Controller 2 */              { 0xf8, 0xc0, 0xfc, 0x5f, 0x75, 0x32, 0x58, 0x82,
+                                          0x19, 0x46, 0x3e, 0xec, 0x6c, 0x86, 0x92, 0x74 },
+};
 #define H_GATE     0x0005           /* the console writes 1 here first */
 #define H_INPUT    0x000A
+#define H_OWN      0x000E
 #define H_COMMAND  0x0014
 #define H_REPLY    0x001A
 
@@ -85,6 +102,7 @@ void ns2_begin(link_t *l, uint16_t pid, int sync)
 {
     l->le_s.ns2 = 1;
     l->le_s.ns2_sync = sync;
+    l->le_s.ns2_light = -1;
     l->pairing = sync;
     l->vid = VID_NINTENDO;
     l->pid = pid;
@@ -112,6 +130,24 @@ static int command(host_t *h, link_t *l, uint8_t cmd, uint8_t sub, const uint8_t
     l->le_s.ns2_wait[0] = cmd;
     l->le_s.ns2_wait[1] = sub;
     return l2_send(h, l, CID_ATT, q, 11 + n);
+}
+
+/* The model's own report. */
+static uint8_t own_report(const link_t *l)
+{
+    return l->pid == 0x2067 ? 0x07 : l->pid == 0x2066 ? 0x08 : 0x09;
+}
+
+/* Player lights. No player yet: all four. */
+static int send_lights(host_t *h, link_t *l)
+{
+    uint8_t d[8] = { 0 };
+    int player = l->out.player;
+
+    d[0] = player >= 1 && player <= 4 ? (uint8_t)(1u << (player - 1)) : 0x0F;
+    if (!command(h, l, 0x09, 0x07, d, 8)) return 0;
+    l->le_s.ns2_light = player;
+    return 1;
 }
 
 /* Sends start-up command `i`, or returns 0 if this pad has no need of it. */
@@ -153,11 +189,39 @@ static int start_command(host_t *h, link_t *l, int i)
         command(h, l, 0x0C, i == C_FEATURES_SET ? 0x02 : 0x04, d, 4);
         return 1;
     case C_LEDS:
-        d[0] = (uint8_t)(1u << ((l->out.player ? l->out.player : 1) - 1)) & 0x0F;
-        command(h, l, 0x09, 0x07, d, 8);
+        send_lights(h, l);
         return 1;
     case C_LEDS_STEADY:                         /* they go on blinking otherwise */
         command(h, l, 0x09, 0x08, d, 4);
+        return 1;
+    /* What the console sends besides, as observed; mostly of unknown use. */
+    case C_FIRMWARE:
+        command(h, l, 0x10, 0x01, NULL, 0);
+        return 1;
+    case C_07_01:
+        command(h, l, 0x07, 0x01, NULL, 0);
+        return 1;
+    case C_16_01:
+        command(h, l, 0x16, 0x01, NULL, 0);
+        return 1;
+    case C_11_03:
+        command(h, l, 0x11, 0x03, NULL, 0);
+        return 1;
+    case C_0A_08: {
+        static const uint8_t v[20] = { 0x01, 0x59, 0x09, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x35, 0x00, 0x46 };
+        command(h, l, 0x0A, 0x08, v, 20);
+        return 1;
+    }
+    case C_11_01:
+        command(h, l, 0x11, 0x01, NULL, 0);
+        return 1;
+    case C_REPORT:
+        d[0] = own_report(l);
+        command(h, l, 0x03, 0x0A, d, 4);
+        return 1;
+    case C_FEATURES_ON_2:
+        d[0] = l->pid == PID_PRO ? 0x27 : 0x37;
+        command(h, l, 0x0C, 0x04, d, 4);
         return 1;
     default:
         return 0;
@@ -205,6 +269,12 @@ static void go(host_t *h, link_t *l, int state)
     case N_INPUT_ON:
         write_handle(h, l, (uint16_t)(e->ns2_input + 1), 1);
         break;
+    case N_OWN_RATE:
+        write_handle(h, l, (uint16_t)(e->ns2_own + 2), 0x85);
+        break;
+    case N_OWN_ON:
+        write_handle(h, l, (uint16_t)(e->ns2_own + 1), 1);
+        break;
     default:
         break;
     }
@@ -213,11 +283,16 @@ static void go(host_t *h, link_t *l, int state)
 static void next_command(host_t *h, link_t *l, long now)
 {
     le_link *e = &l->le_s;
+    int end = e->ns2_console ? C_COUNT : C_CONSOLE;
 
+    if (e->ns2_console && l->announced) {       /* it was only slow */
+        e->ns2_state = N_DONE;
+        return;
+    }
     e->ns2_tries = 0;
     e->ns2_t = now;
-    while (e->ns2_cmd < C_COUNT && !start_command(h, l, e->ns2_cmd)) e->ns2_cmd++;
-    if (e->ns2_cmd >= C_COUNT) go(h, l, N_RATE);
+    while (e->ns2_cmd < end && !start_command(h, l, e->ns2_cmd)) e->ns2_cmd++;
+    if (e->ns2_cmd >= end) go(h, l, e->ns2_console ? N_OWN_RATE : N_RATE);
 }
 
 static void chars_found(host_t *h, link_t *l)
@@ -229,8 +304,9 @@ static void chars_found(host_t *h, link_t *l)
     if (!e->ns2_input) e->ns2_input = H_INPUT;
     if (!e->ns2_command) e->ns2_command = H_COMMAND;
     if (!e->ns2_reply) e->ns2_reply = H_REPLY;
-    log_show("%s: handles input %#x command %#x reply %#x, MTU %u", pad_label(l),
-             e->ns2_input, e->ns2_command, e->ns2_reply, e->mtu);
+    if (!e->ns2_own) e->ns2_own = H_OWN;
+    log_show("%s: handles %#x %#x %#x %#x, MTU %u", pad_label(l),
+             e->ns2_input, e->ns2_own, e->ns2_command, e->ns2_reply, e->mtu);
     go(h, l, N_GATE);
 }
 
@@ -244,7 +320,6 @@ static void finished(host_t *h, link_t *l)
     r->pid = l->pid;
     db_save(h);
     l->le_s.ns2_t = now_ms();
-    l->le_s.ns2_tries = 0;
     go(h, l, N_DONE);
     link_ready(h, l);
 }
@@ -280,6 +355,7 @@ void ns2_response(host_t *h, link_t *l, const uint8_t *d, int n)
             if (memcmp(d + i + 5, uuid_input, 16) == 0) e->ns2_input = value;
             else if (memcmp(d + i + 5, uuid_command, 16) == 0) e->ns2_command = value;
             else if (memcmp(d + i + 5, uuid_reply, 16) == 0) e->ns2_reply = value;
+            else if (memcmp(d + i + 5, uuid_own[own_report(l) - 0x07], 16) == 0) e->ns2_own = value;
         }
         if (e->ns2_input && e->ns2_command && e->ns2_reply) chars_found(h, l);
         else go(h, l, N_CHARS);
@@ -299,6 +375,13 @@ void ns2_response(host_t *h, link_t *l, const uint8_t *d, int n)
         if (err) link_disconnect(h, l, "it would not send its input");
         else finished(h, l);
         break;
+    case N_OWN_RATE:
+        go(h, l, N_OWN_ON);
+        break;
+    case N_OWN_ON:
+        e->ns2_t = now_ms();
+        e->ns2_state = N_DONE;
+        break;
     default:
         break;
     }
@@ -311,6 +394,8 @@ static void on_reply(host_t *h, link_t *l, const uint8_t *d, int n)
 
     if (e->ns2_state != N_COMMANDS || n < 8 || d[0] != e->ns2_wait[0] || d[3] != e->ns2_wait[1]) return;
 
+    if (i == C_FIRMWARE && d[1] == 0x01 && n >= 11)
+        log_show("%s: its firmware is %u.%u.%u", pad_label(l), d[8], d[9], d[10]);
     if (i <= C_CAL_FACTORY_2) {                 /* length, 3 unused, address, data */
         int user = i == C_CAL_USER_1 || i == C_CAL_USER_2;
         const uint8_t *cal = d + 16;
@@ -339,10 +424,10 @@ void ns2_notification(host_t *h, link_t *l, uint16_t handle, const uint8_t *d, i
 
     if (handle == e->ns2_reply) {
         on_reply(h, l, d, n);
-    } else if (handle == e->ns2_input && n > 0) {
+    } else if ((handle == e->ns2_input || handle == e->ns2_own) && n > 0) {
         if (n > (int)sizeof rep - 1) n = (int)sizeof rep - 1;
         e->ns2_reports++;
-        rep[0] = 0x05;
+        rep[0] = handle == e->ns2_input ? 0x05 : own_report(l);
         memcpy(rep + 1, d, (size_t)n);
         link_input(h, l, rep, n + 1);
     } else if (!e->ns2_odd) {
@@ -359,13 +444,41 @@ int ns2_first_piece(host_t *h, link_t *l)
 {
     le_link *e = &l->le_s;
     const uint8_t *f = l->rx;           /* length, channel, then the notification */
+    uint16_t handle;
 
     if (!e->ns2 || !e->ns2_input || l->rx_len < 4 + 3 + NS2_CONTROLS || le16(f + 2) != CID_ATT ||
-        f[4] != 0x1B || le16(f + 5) != e->ns2_input) return 0;
+        f[4] != 0x1B) return 0;
+    handle = (uint16_t)le16(f + 5);
+    if (handle != e->ns2_input && handle != e->ns2_own) return 0;
     e->ns2_early++;
-    ns2_notification(h, l, e->ns2_input, f + 7, l->rx_len - 7);
+    ns2_notification(h, l, handle, f + 7, l->rx_len - 7);
     l->rx_need = 0;
     return 1;
+}
+
+/* Connected, asked for its input, and silent. */
+static void mute(host_t *h, link_t *l, long now)
+{
+    le_link *e = &l->le_s;
+
+    e->ns2_t = now;
+    if (!e->ns2_console) {
+        log_show("%s: silent (%d reports), starting it as the Switch 2 does", pad_label(l), e->ns2_reports);
+        e->ns2_console = 1;
+        e->ns2_mutes = 0;
+        e->ns2_cmd = C_CONSOLE;
+        e->ns2_state = N_COMMANDS;
+        next_command(h, l, now);
+    } else if (e->ns2_mutes < NS2_MUTE_TRIES) {
+        e->ns2_mutes++;
+        log_show("%s: still silent (%d reports, %d in pieces), asking again", pad_label(l),
+                 e->ns2_reports, e->ns2_early);
+        write_handle(h, l, (uint16_t)((e->ns2_mutes & 1 ? e->ns2_input : e->ns2_own) + 1), 1);
+    } else if (e->ns2_mutes == NS2_MUTE_TRIES) {
+        e->ns2_mutes++;
+        log_show("%s: NO INPUT (%d reports, %d in pieces, other handle %#x)", pad_label(l),
+                 e->ns2_reports, e->ns2_early, e->ns2_odd);
+    }
 }
 
 void ns2_step(host_t *h, link_t *l, long now)
@@ -377,7 +490,7 @@ void ns2_step(host_t *h, link_t *l, long now)
         go(h, l, N_MTU);
     } else if (e->ns2_state == N_COMMANDS) {
         if (now - e->ns2_t < T_NS2_CMD) return;
-        if (++e->ns2_tries < NS2_TRIES) {       /* it or its answer went astray */
+        if (++e->ns2_tries < (e->ns2_console ? 2 : NS2_TRIES)) {       /* it or its answer went astray */
             e->ns2_t = now;
             start_command(h, l, e->ns2_cmd);
             return;
@@ -389,20 +502,17 @@ void ns2_step(host_t *h, link_t *l, long now)
         e->ns2_cmd++;
         next_command(h, l, now);
     } else if (e->ns2_state != N_DONE && e->req_len && now - e->t_req > T_NS2_ATT) {
-        if (e->req_tries >= NS2_TRIES) log_show("%s: step %d not answered", pad_label(l), e->ns2_state);
-        if (e->req_tries >= NS2_TRIES) link_disconnect(h, l, "GATT not answered");
-        else le_att_send(h, l, e->req, e->req_len);
-    } else if (e->ns2_state == N_DONE && !l->announced && e->ns2_tries <= NS2_MUTE_TRIES &&
-               now - e->ns2_t > T_NS2_MUTE) {
-        static const uint8_t report[4] = { 0x05 };
-
-        log_show("%s: no usable input after %d s (%d reports, %d in pieces)%s", pad_label(l),
-                 (e->ns2_tries + 1) * T_NS2_MUTE / 1000, e->ns2_reports, e->ns2_early,
-                 e->ns2_tries < NS2_MUTE_TRIES ? ", asking again" : "");
-        e->ns2_t = now;
-        if (e->ns2_tries++ >= NS2_MUTE_TRIES || e->ns2_reports) return;
-        if (e->ns2_tries == 2) command(h, l, 0x03, 0x0A, report, 4);    /* choose report 0x05 */
-        write_handle(h, l, (uint16_t)(e->ns2_input + 1), 1);
+        if (e->req_tries < NS2_TRIES) {
+            le_att_send(h, l, e->req, e->req_len);
+        } else {
+            log_show("%s: step %d not answered", pad_label(l), e->ns2_state);
+            if (!l->ready) link_disconnect(h, l, "GATT not answered");
+            e->ns2_state = N_DONE;
+            e->ns2_t = now;
+        }
+    } else if (e->ns2_state == N_DONE) {
+        if (e->ns2_light != l->out.player) send_lights(h, l);
+        if (!l->announced && now - e->ns2_t > T_NS2_MUTE) mute(h, l, now);
     }
 }
 

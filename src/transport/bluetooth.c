@@ -5,6 +5,7 @@
 #include "../../include/transport/bluetooth.h"
 #include "../../include/controller.h"
 #include "../../include/pad_convert.h"
+#include "../../include/players.h"
 #include "../../include/vpad.h"
 
 #include "../bluetooth/hci_usb.h"
@@ -48,6 +49,15 @@
 #define SPLIT_MS       1000
 #define JOIN_MS        2000
 
+/* Which player a controller is. The PS5 does not say who picked a virtual
+ * DualSense, so it is worked out: after its PS button, it belongs to whoever
+ * signs in or comes to the front, or else to the user in front once a choice
+ * has been confirmed. */
+#define PLAYERS_EVERY_MS  500
+#define PICK_MS           60000     /* from the PS button to the choice */
+#define PICKED_MS         1500      /* from Cross to its effect */
+#define PICK_NONE_MS      10000     /* no choice was asked for */
+
 /* A virtual DualSense that refuses input for this long is gone: disconnected
  * from the PS5's own menu. */
 #define VPAD_GONE_MS   1000
@@ -84,6 +94,10 @@ typedef struct {
     bool      alone;            /* split on purpose: not joined by itself */
     bool      typed;            /* its first report has been looked at */
     long      gesture_since;
+    int32_t   user;             /* PS5 user who plays with it, 0: not known yet */
+    int       light;            /* player its lights show */
+    long      ps_ms, cross_ms;  /* last pressed, 0: not since user was cleared */
+    uint32_t  held;             /* buttons of the last input */
     bool      shown;            /* show_buttons(): a button is down */
 } Pad;
 
@@ -108,6 +122,8 @@ static void give_vpad(int slot)
     Pad *p = &pads[slot];
 
     p->refused_since = 0;
+    p->user = 0;                /* a new one belongs to nobody */
+    p->ps_ms = p->cross_ms = 0;
     p->vpad = vpad_create(VPAD_DEFAULT_USER);
     if (!p->vpad) {
         log_show("slot %d: the PS5 refused a virtual DualSense (errno %d)", slot, errno);
@@ -147,6 +163,8 @@ static void part(int slot, int keep)
     if (!pads[keep].vpad) {
         pads[keep].vpad = pads[gone].vpad;
         pads[keep].refused_since = pads[gone].refused_since;
+        pads[keep].user = pads[gone].user;
+        pads[keep].ps_ms = pads[gone].ps_ms;
         pads[gone].vpad = NULL;
     }
     pads[slot].partner = pads[other].partner = -1;
@@ -254,6 +272,19 @@ static void on_connect(void *ud, int slot, const pad_info *info)
     log_line("slot %d: %s (%04x:%04x)", slot, info->profile, info->vid, info->pid);
 }
 
+static void note_buttons(Pad *p, uint32_t buttons, long now)
+{
+    uint32_t pressed = buttons & ~p->held;
+
+    p->held = buttons;
+    if (pressed & PAD_PS) {
+        p->ps_ms = now;
+        p->cross_ms = 0;
+    }
+    if (pressed & PAD_CROSS)
+        p->cross_ms = now;
+}
+
 /* Test versions: the first buttons pressed on a pad, to see that they arrive. */
 static void show_buttons(int slot, const Pad *p)
 {
@@ -294,8 +325,10 @@ static void on_state(void *ud, int slot, const pad_state *st)
         pad_to_normalized(&both, &input);
         if (!p->vpad)
             owner = &pads[p->partner];
+        note_buttons(owner, both.buttons, now);
     } else {
         pad_to_normalized(st, &input);
+        note_buttons(p, st->buttons, now);
     }
     if (!owner->vpad)
         return;
@@ -367,6 +400,70 @@ static void remove_pads(void)
     for (int i = 0; i < HOST_MAX_PADS; i++) {
         take_vpad(i);
         pads[i].used = false;
+    }
+}
+
+/* ---- players ------------------------------------------------------------- */
+
+static void set_user(int slot, int32_t user, const char *why)
+{
+    if (pads[slot].user == user)
+        return;
+    pads[slot].user = user;
+    log_line("slot %d: user %#x (%s)", slot, (unsigned)user, why);
+}
+
+static void show_players(long now)
+{
+    static Players last;
+    static long next_ms;
+    Players cur;
+    int asking = -1;            /* the pad whose PS button was pressed last */
+
+    if (now < next_ms)
+        return;
+    next_ms = now + PLAYERS_EVERY_MS;
+    if (!players_read(&cur))
+        return;
+    for (int i = 0; i < HOST_MAX_PADS; i++) {
+        Pad *p = &pads[i];
+        if (!p->used || !p->vpad)
+            continue;
+        if (p->user && !player_number(&cur, p->user))
+            set_user(i, 0, "signed out");
+        if (p->ps_ms && now - p->ps_ms < PICK_MS && (asking < 0 || p->ps_ms > pads[asking].ps_ms))
+            asking = i;
+    }
+    if (memcmp(&cur, &last, sizeof(cur)) != 0)
+        log_line("users: %#x %#x %#x %#x, in front %#x", (unsigned)cur.user[0], (unsigned)cur.user[1],
+                 (unsigned)cur.user[2], (unsigned)cur.user[3], (unsigned)cur.front);
+    if (asking >= 0) {
+        const Pad *p = &pads[asking];
+        int32_t joined = 0;
+
+        for (int i = 0; i < PLAYERS_MAX; i++)
+            if (cur.user[i] && !player_number(&last, cur.user[i]))
+                joined = cur.user[i];
+        if (joined)
+            set_user(asking, joined, "signed in");
+        else if (cur.front != last.front && player_number(&cur, cur.front))
+            set_user(asking, cur.front, "came to the front");
+        else if (!p->user && player_number(&cur, cur.front) &&
+                 (p->cross_ms ? now - p->cross_ms > PICKED_MS : now - p->ps_ms > PICK_NONE_MS))
+            set_user(asking, cur.front, "in front");
+    }
+    last = cur;
+
+    for (int i = 0; i < HOST_MAX_PADS; i++) {
+        Pad *p = &pads[i];
+        const Pad *owner = p->partner >= 0 && !p->vpad ? &pads[p->partner] : p;
+        int player = player_number(&cur, owner->user);
+
+        if (!p->used || !p->typed || p->light == player)
+            continue;
+        p->light = player;
+        host_set_player(host, i, player);
+        log_show("slot %d: lights show player %d", i, player);
     }
 }
 
@@ -509,6 +606,7 @@ bool bt_poll(int wait_ms)
     search(now_ms());
     host_poll(host, wait_ms);
     follow_removed_pads(now_ms());
+    show_players(now_ms());
 
     if (host_transport_lost(host)) {
         log_line("the Bluetooth chip stopped answering, opening it again");

@@ -60,6 +60,10 @@ int  host_set_output(host_t *h, int slot, const pad_output *out);
  * paired: switched on again, it reconnects. */
 void host_power_off(host_t *h, int slot);
 
+/* AnyController: shows on the pad which player it is, 1 to 4, or 0 for none
+ * yet. */
+void host_set_player(host_t *h, int slot, int player);
+
 int  host_connected(const host_t *h, int slot);
 int  host_paired_count(const host_t *h);
 

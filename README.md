@@ -73,6 +73,7 @@ Hold the small button on the rail until the lights run, on one Joy-Con and then 
 
 - **Split a pair** for two players: hold SL + SR on either one for a second.
 - **Join them again:** hold L + ZL on the left one and R + ZR on the right one for two seconds.
+- **Player lights:** both halves of a pair show the same light: the number of the PS5 player who uses it. All four lights mean that no player has picked it yet: press the PS button. Used apart, each shows its own player.
 - **PS button:** Home on the right one. A left Joy-Con alone has no Home button, so press − and Capture together. SNES and NES controllers don't have one either: press Select and Start together.
 
 The Joy-Con charging grip only charges them: they connect over Bluetooth. The GameCube adapter is not supported.

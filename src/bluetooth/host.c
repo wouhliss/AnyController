@@ -134,6 +134,7 @@ link_t *link_new(host_t *h, const unsigned char *addr)
         chan_init(&l->intr, PSM_HID_INTR, CID_INTR);
         pad_state_reset(&l->st);
         l->out = k_player_colours[i];
+        l->out.player = 0;                  /* AnyController: see host_set_player() */
         return l;
     }
     return NULL;
@@ -2898,4 +2899,26 @@ int host_raw_cmd(host_t *h, unsigned op, const unsigned char *p, int plen, unsig
     memcpy(reply, h->cc + 5, (size_t)*rlen);
     log_hex("dialog: reply", op, reply, *rlen);
     return 1;
+}
+
+void host_set_player(host_t *h, int slot, int player)
+{
+    unsigned char buf[1 + 64];
+    uint8_t strong, weak;
+    link_t *l;
+    int n;
+
+    if (slot < 0 || slot >= HOST_MAX_PADS || player < 0 || player > 4) return;
+    l = &h->links[slot];
+    if (!l->used) return;
+    strong = l->out.strong;
+    weak = l->out.weak;
+    if (player) l->out = k_player_colours[player - 1];
+    l->out.player = (uint8_t)player;
+    l->out.strong = strong;
+    l->out.weak = weak;
+    if (!l->ready || l->le_s.ns2) return;       /* sent with its start-up; or by ns2_step() */
+    n = profile_lights(l->prof, l->pctx.bytes, player, buf + 1, (int)sizeof buf - 1);
+    if (n > 0) send_report(h, l, buf, n);
+    else send_output(h, l);
 }

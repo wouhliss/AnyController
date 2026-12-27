@@ -61,6 +61,10 @@ const pad_profile *profile_find(uint16_t vid, uint16_t pid);
  * the profile knows none (most pads switch off when their link ends). */
 int profile_power_off(const pad_profile *prof, void *ctx, uint8_t *buf, int max);
 
+/* AnyController: writes the report that sets the player lights, for pads that
+ * have one apart from their output report. Otherwise returns 0. */
+int profile_lights(const pad_profile *prof, void *ctx, int player, uint8_t *buf, int max);
+
 /* AnyController: a Switch 2 report is read from its first this many bytes on. */
 #define NS2_CONTROLS 16
 

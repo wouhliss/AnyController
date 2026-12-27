@@ -214,7 +214,10 @@ typedef struct {
     int ns2_state, ns2_cmd, ns2_tries;
     long ns2_t;
     uint8_t ns2_wait[2];            /* the command whose reply is awaited */
-    uint16_t ns2_input, ns2_command, ns2_reply;     /* handles */
+    uint16_t ns2_input, ns2_command, ns2_reply, ns2_own;    /* handles */
+    int ns2_mutes;                  /* times it was found silent */
+    int ns2_console;                /* asked for its own report, as the console does */
+    int ns2_light;                  /* player shown by its lights, -1: not set yet */
     int ns2_reports, ns2_early;     /* input received; of it, from its first piece alone */
     uint16_t ns2_odd;               /* another handle that sent something */
 } le_link;

@@ -660,6 +660,12 @@ static int switch_subcmd(switch_ctx *c, uint8_t id, const uint8_t *arg, int alen
     return 11 + alen;
 }
 
+/* AnyController: no player yet (0) is shown with all four. */
+static uint8_t switch_lights(int player)
+{
+    return player >= 1 && player <= 4 ? (uint8_t)(1u << (player - 1)) : 0x0F;
+}
+
 static int switch_init(void *ctx, int step, const pad_output *o, uint8_t *b, int max)
 {
     static const uint8_t full_mode[1] = { 0x30 };
@@ -672,7 +678,7 @@ static int switch_init(void *ctx, int step, const pad_output *o, uint8_t *b, int
     case 1: return switch_subcmd(c, 0x40, on, 1, b, max);          /* IMU on */
     case 2: return switch_subcmd(c, 0x48, on, 1, b, max);          /* vibration on */
     case 3:
-        leds[0] = (uint8_t)((1u << ((o->player ? o->player : 1) - 1)) & 0x0F);
+        leds[0] = switch_lights(o->player);
         return switch_subcmd(c, 0x30, leds, 1, b, max);            /* player LEDs */
     default:
         return 0;
@@ -908,15 +914,60 @@ static void ns2_stick(const ns2_ctx *c, int stick, const uint8_t *from, uint8_t 
     to[2] = (uint8_t)(v[1] >> 4);
 }
 
+/* A model's own report (0x07 left, 0x08 right, 0x09 Pro), rewritten as the
+ * common one: [1] power, [2..4] buttons, [5..7] stick, Pro [8..10] right one. */
+static void ns2_from_own(ns2_ctx *c, const uint8_t *rep, uint8_t *d)
+{
+    static const uint8_t face[8] = { 0x04, 0x08, 0x01, 0x02, 0x40, 0x80, 0, 0 };    /* B A Y X R ZR */
+    static const uint8_t arrows[8] = { 0x01, 0x04, 0x08, 0x02, 0x40, 0x80, 0, 0 };  /* down right left up L ZL */
+    const uint8_t *o = rep + 1;
+    int left = rep[0] == 0x07, pro = rep[0] == 0x09, i;
+    uint8_t rb = left ? 0 : o[2], lb = left ? o[2] : pro ? o[3] : 0;
+
+    memset(d, 0, 16);
+    for (i = 0; i < 8; i++) {
+        if (rb & 1 << i) d[4] |= face[i];
+        if (lb & 1 << i) d[6] |= arrows[i];
+    }
+    if (rb & 0x40) d[5] |= 0x02;                            /* + */
+    if (rb & 0x80) d[5] |= 0x04;                            /* right stick */
+    if (lb & 0x40) d[5] |= 0x01;                            /* - */
+    if (lb & 0x80) d[5] |= 0x08;                            /* left stick */
+    if (pro) {
+        if (o[4] & 0x01) d[5] |= 0x10;                      /* Home */
+        if (o[4] & 0x02) d[5] |= 0x20;                      /* Capture */
+        if (o[4] & 0x10) d[5] |= 0x40;                      /* C */
+        memcpy(d + 10, o + 5, 6);
+    } else {
+        uint8_t rail = (uint8_t)((o[3] & 0x40 ? 0x10 : 0) | (o[3] & 0x80 ? 0x20 : 0));     /* SR SL */
+        if (left) {
+            if (o[3] & 0x01) d[5] |= 0x20;
+            d[6] |= rail;
+        } else {
+            if (o[3] & 0x01) d[5] |= 0x10;
+            if (o[3] & 0x10) d[5] |= 0x40;
+            d[4] |= rail;
+        }
+        memcpy(d + (left ? 10 : 13), o + 5, 3);
+    }
+    c->level = (uint8_t)(((o[1] >> 2 & 0x0F) + 1) / 2);     /* 0 .. 9 */
+    if (c->level > 4) c->level = 4;
+}
+
 static int ns2_parse(void *ctx, const uint8_t *rep, int n, pad_state *st)
 {
     ns2_ctx *c = ctx;
     const uint8_t *d = rep + 1;
-    uint8_t r[12] = { 0x30 };
+    uint8_t r[12] = { 0x30 }, common[16];
     int mv, got;
 
-    if (rep[0] != 0x05 || n < 1 + NS2_CONTROLS) return PARSE_NONE;
-    if (n >= 1 + 33) {
+    if (n < 1 + NS2_CONTROLS) return PARSE_NONE;
+    if (rep[0] >= 0x07 && rep[0] <= 0x09) {
+        ns2_from_own(c, rep, common);
+        d = common;
+    } else if (rep[0] != 0x05) {
+        return PARSE_NONE;
+    } else if (n >= 1 + 33) {
         mv = d[31] | d[32] << 8;
         c->level = mv >= 4000 ? 4 : mv >= 3850 ? 3 : mv >= 3700 ? 2 : mv >= 3500 ? 1 : 0;
     }
@@ -1128,6 +1179,15 @@ int profile_class_is_gamepad(uint32_t cod)
     unsigned major = (cod >> 8) & 0x1F, minor = (cod >> 2) & 0x0F;
 
     return major == 5 && (minor == 1 || minor == 2);
+}
+
+/* AnyController: see profiles.h. */
+int profile_lights(const pad_profile *prof, void *ctx, int player, uint8_t *buf, int max)
+{
+    uint8_t leds[1] = { switch_lights(player) };
+
+    if (prof->parse != switch_parse && prof->parse != joycon_parse) return 0;
+    return switch_subcmd(ctx, 0x30, leds, 1, buf, max);
 }
 
 /* AnyController: Nintendo pads stay on when their link ends, unless they are
