@@ -14,6 +14,7 @@ void log_line(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void log_show(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void log_screen(void (*show)(const char *line));
 void log_screen_tick(void);
+const char *log_last_shown(void);
 
 /* Dialog mode: the last lines are also kept in memory, numbered from 0, so
  * a client can ask for the lines written since the last one it saw. */

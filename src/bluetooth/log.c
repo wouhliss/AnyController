@@ -89,6 +89,7 @@ void log_show(const char *fmt, ...)
     memcpy(g_last, line, sizeof g_last);
     if (g_wait_n == SCREEN_LINES) return;       /* the first ones matter most */
     memcpy(g_wait[(g_wait_head + g_wait_n++) % SCREEN_LINES], line, sizeof line);
+    log_screen_tick();          /* at once if nothing else waits: what follows may fail */
 }
 
 void log_screen_tick(void)
@@ -103,6 +104,8 @@ void log_screen_tick(void)
     g_screen_at = now_ms() + SCREEN_EVERY;
     g_screen(out);
 }
+
+const char *log_last_shown(void) { return g_last; }
 
 unsigned long log_seq(void) { return g_seq; }
 

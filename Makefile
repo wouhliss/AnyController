@@ -38,7 +38,7 @@ CFLAGS += -Wall -Wextra -Werror \
           -Iinclude \
           -O2
 
-LDFLAGS += -lkernel_sys
+LDFLAGS += -lkernel_sys -lSceUserService
 
 .PHONY: all clean send
 

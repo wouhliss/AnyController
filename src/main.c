@@ -5,6 +5,7 @@
  * as DualSense devices at the PS5 system level.
  */
 
+#include "bluetooth/log.h"
 #include "../include/anycontroller.h"
 #include "../include/controller.h"
 #include "../include/vpad.h"
@@ -422,6 +423,14 @@ static bool console_awake(void)
     return awake;
 }
 
+/* Test versions: says on the screen that the payload crashed, and where. */
+static void on_crash(int sig)
+{
+    signal(sig, SIG_DFL);
+    notify("AnyController crashed (signal %d) after: %s", sig, log_last_shown());
+    raise(sig);
+}
+
 int main(void)
 {
     /* On the PS5 the main thread's name is the process's. */
@@ -430,6 +439,11 @@ int main(void)
 
     signal(SIGINT,  signal_handler);
     signal(SIGTERM, signal_handler);
+    if (ANYCONTROLLER_DEBUG) {
+        const int crashes[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGSYS };
+        for (size_t i = 0; i < sizeof(crashes) / sizeof(crashes[0]); i++)
+            signal(crashes[i], on_crash);
+    }
 
     klog_printf("[AnyController] === Starting v%d.%d.%d%s (pid %d) ===\n",
                 ANYCONTROLLER_VERSION_MAJOR, ANYCONTROLLER_VERSION_MINOR,

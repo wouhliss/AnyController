@@ -23,6 +23,7 @@
 #define LOG_PATH       STATE_DIR "/bluetooth.log"
 #define DB_PATH        STATE_DIR "/pads.db"
 #define OFF_FLAG       STATE_DIR "/no_bluetooth"
+#define PLAYERS_BUSY   STATE_DIR "/players_busy"
 
 #define OPEN_TRIES     5
 #define OPEN_RETRY_MS  3000
@@ -413,16 +414,60 @@ static void set_user(int slot, int32_t user, const char *why)
     log_line("slot %d: user %#x (%s)", slot, (unsigned)user, why);
 }
 
+/* The first question to the PS5 leaves a file behind until it is answered. If
+ * the payload did not survive it, this version does not ask again. */
+static bool first_question(Players *cur)
+{
+    char mine[32], seen[32] = "";
+    FILE *f;
+    bool ok;
+
+    snprintf(mine, sizeof(mine), "%d.%d.%d%s", ANYCONTROLLER_VERSION_MAJOR, ANYCONTROLLER_VERSION_MINOR,
+             ANYCONTROLLER_VERSION_PATCH, ANYCONTROLLER_VERSION_SUFFIX);
+    f = fopen(PLAYERS_BUSY, "r");
+    if (f) {
+        if (!fgets(seen, sizeof(seen), f))
+            seen[0] = '\0';
+        fclose(f);
+        if (strcmp(seen, mine) == 0) {
+            log_show("player lights are off: asking the PS5 for its players failed before");
+            return false;
+        }
+    }
+    f = fopen(PLAYERS_BUSY, "w");
+    if (f) {
+        fputs(mine, f);
+        fclose(f);
+    }
+    log_show("asking the PS5 for its players");
+    ok = players_read(cur);
+    unlink(PLAYERS_BUSY);
+    log_show("players: %#x %#x %#x %#x, in front %#x%s", (unsigned)cur->user[0], (unsigned)cur->user[1],
+             (unsigned)cur->user[2], (unsigned)cur->user[3], (unsigned)cur->front, ok ? "" : " (refused)");
+    return ok;
+}
+
 static void show_players(long now)
 {
     static Players last;
     static long next_ms;
+    static enum { UNASKED, ANSWERED, REFUSED } answer;
     Players cur;
     int asking = -1;            /* the pad whose PS button was pressed last */
+    bool playing = false;
 
-    if (now < next_ms)
+    if (now < next_ms || answer == REFUSED)
         return;
     next_ms = now + PLAYERS_EVERY_MS;
+    /* Not before a controller is in use: pairing never depends on this. */
+    for (int i = 0; i < HOST_MAX_PADS; i++)
+        playing |= pads[i].used && pads[i].vpad;
+    if (!playing)
+        return;
+    if (answer == UNASKED) {
+        answer = first_question(&last) ? ANSWERED : REFUSED;
+        return;
+    }
     if (!players_read(&cur))
         return;
     for (int i = 0; i < HOST_MAX_PADS; i++) {
