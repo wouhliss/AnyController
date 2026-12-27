@@ -83,6 +83,7 @@ typedef struct {
     int dd_ok;
     unsigned reads_done, reads_empty, status_hist[48];
     unsigned events_seen, acl_seen;
+    unsigned acl_cut, acl_failed;   /* AnyController */
     unsigned char sample[12][24];
     int sample_len[12], n_sample;
     unsigned char last_cmd[40];
@@ -198,7 +199,11 @@ static void split_read(usb_ctx *c, int index)
     }
     while (off + 4 <= n) {              /* ACL: whole packets */
         int total = 4 + (int)le16(p + off + 2);
-        if (off + total > n) break;
+        if (off + total > n) {
+            c->acl_cut++;
+            ring_put(&c->acl, p + off, n - off);
+            break;
+        }
         c->acl_seen++;
         ring_put(&c->acl, p + off, total);
         off += total;
@@ -237,6 +242,7 @@ static int reap(usb_ctx *c)
         {
             unsigned st = (unsigned)c->ep[done.ep_index].status;
             c->status_hist[st < 47 ? st : 47]++;
+            if (st && st != 5 && done.ep_index >= N_EVENT_RD) c->acl_failed++;     /* 5: stopped by us */
         }
         if (c->ep[done.ep_index].status == 0 && c->ep[done.ep_index].aFrames) split_read(c, done.ep_index);
         else c->reads_empty++;
@@ -581,6 +587,12 @@ static int choose_endpoints(usb_ctx *c)
         for (i = 0; i < n; i++)
             log_line("usb: HCI function %d: interface %d, events %#x (%u bytes), ACL in %#x, ACL out %#x",
                      i, f[i].iface, f[i].ep_events, f[i].mps_events, f[i].ep_acl_in, f[i].ep_acl_out);
+        {                                       /* AnyController */
+            char more[8 * 6 + 1] = " none";
+            for (i = 0; i < f[0].n_other && i < 8; i++) snprintf(more + 6 * i, 7, " %#4x ", f[0].other[i]);
+            log_line("usb: ACL packets of up to %u bytes in, %u out; its other endpoints:%s",
+                     f[0].mps_acl_in, f[0].mps_acl_out, more);
+        }
         c->iface = f[0].iface;
         c->ep_events = f[0].ep_events;
         c->ep_acl_in = f[0].ep_acl_in;
@@ -602,11 +614,20 @@ static void default_endpoints(usb_ctx *c)
     c->ev_read_len = MPS_EVENTS_DEFAULT;
 }
 
+static void op_acl_counts(void *ctx, unsigned out[3])
+{
+    const usb_ctx *c = ctx;
+
+    out[0] = c->acl_seen;
+    out[1] = c->acl_cut;
+    out[2] = c->acl_failed;
+}
+
 static int op_chip_vendor(void *ctx);
 
 static const hci_ops k_usb_ops = {
     op_cmd, op_acl_send, op_pump, op_next_event, op_next_acl, op_close, op_diag, op_yield, op_missing_reads,
-    op_event_reads, op_acl_reads, op_event_len, op_chip_vendor,
+    op_event_reads, op_acl_reads, op_acl_counts, op_event_len, op_chip_vendor,
 };
 
 /* Opens one device node and reads its device descriptor. */

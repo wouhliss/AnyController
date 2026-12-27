@@ -264,13 +264,14 @@ static void start_encryption(host_t *h, link_t *l, const uint8_t ltk_lsb[16],
 
 static void le_create(host_t *h, link_t *l);
 
-static void le_connect(host_t *h, uint8_t type, const uint8_t *addr, db_rec *bond)
+static void le_connect(host_t *h, uint8_t type, const uint8_t *addr, db_rec *bond, int ns2)
 {
     link_t *l = link_new(h, addr);
 
     if (!l) return;
     l->le = 1;
     l->le_s.addr_type = type;
+    l->le_s.ns2 = ns2;
     if (bond) {
         l->le_s.bonded = 1;
         memcpy(l->le_s.id_addr, bond->addr, 6);
@@ -308,6 +309,11 @@ static void le_create(host_t *h, link_t *l)
     put16(p + 19, 200);                 /* supervision timeout 2 s */
     put16(p + 21, 0);
     put16(p + 23, 0);
+    if (l->le_s.ns2) {                  /* AnyController: what works for Switch 2 controllers */
+        put16(p + 15, 6);               /* 7.5 ms, no more */
+        put16(p + 19, 400);
+        put16(p + 23, 3);               /* events of up to 1.9 ms: there may be two of them */
+    }
     send_cmd(h, OP_LE_CREATE_CONN, p, 25);
     l->le_s.create_out = 1;
     l->le_s.retry_at = 0;
@@ -426,9 +432,9 @@ static void on_advert(host_t *h, const uint8_t *r, int n)
         if (ns2_sync && now_ms() >= h->pair_until) return;
         log_line("found Switch 2 controller %s (057e:%04x)%s", addr_str(addr), ns2_pid,
                  ns2_sync ? ", in pairing mode" : ", paired with this console");
-        le_connect(h, type, addr, NULL);
+        le_connect(h, type, addr, NULL, 1);
         if ((l = link_by_addr(h, addr)) != NULL) {
-            ns2_begin(l, ns2_pid, ns2_sync);
+            ns2_begin(h, l, ns2_pid, ns2_sync);
             log_show("%s: found (%s)", pad_label(l), ns2_sync ? "sync mode" : "calling this PS5");
         }
         return;
@@ -439,10 +445,10 @@ static void on_advert(host_t *h, const uint8_t *r, int n)
         for (i = 0; i < HOST_MAX_PADS; i++)
             if (h->links[i].used && h->links[i].le &&
                 memcmp(link_id_addr(&h->links[i]), bond->addr, 6) == 0) return;
-        le_connect(h, type, addr, bond);
+        le_connect(h, type, addr, bond, 0);
     } else if (now_ms() < h->pair_until && looks_like_gamepad(data, dlen)) {
         log_line("found LE gamepad %s", addr_str(addr));
-        le_connect(h, type, addr, NULL);
+        le_connect(h, type, addr, NULL, 0);
     }
 }
 
@@ -484,6 +490,7 @@ void le_poll(host_t *h, long now)
 void le_on_meta(host_t *h, const unsigned char *ev, int len)
 {
     link_t *l;
+    int i;
 
     switch (ev[0]) {
     case 0x01:  /* Connection Complete */
@@ -503,6 +510,9 @@ void le_on_meta(host_t *h, const unsigned char *ev, int len)
         l->handle = le16(ev + 2) & 0x0FFF;
         l->t_conn = now_ms();
         log_show("%s: connected, starting it", pad_label(l));
+        i = ev[0] == 0x0A ? 24 : 12;    /* AnyController */
+        if (len >= i + 6) log_line("le: link %#05x: interval %u x 1.25 ms, latency %u, timeout %u x 10 ms", l->handle,
+                                   le16(ev + i), le16(ev + i + 2), le16(ev + i + 4));
         if (l->le_s.ns2) {          /* AnyController: its reports in one packet, if it can */
             uint8_t p[6];
             put16(p, l->handle);

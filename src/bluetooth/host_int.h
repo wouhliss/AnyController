@@ -215,17 +215,12 @@ typedef struct {
     long ns2_t;
     uint8_t ns2_wait[2];            /* the command whose reply is awaited */
     uint16_t ns2_input, ns2_command, ns2_reply, ns2_own;    /* handles */
-    uint16_t ns2_switch[3], ns2_rate[3];    /* descriptors of input, own report and replies */
-    uint8_t ns2_props[3];
-    int ns2_desc;                   /* the one whose descriptors are being looked up */
+    int ns2_try, ns2_way;           /* packet size and start-up in use */
     int ns2_mutes;                  /* times it was found silent */
     int ns2_sent, ns2_answers;      /* commands */
-    int ns2_last;                   /* command under way when the last early report came */
-    int ns2_switch_is, ns2_read_len;    /* read back; an error is negative */
-    uint16_t ns2_poll;              /* input read over and over from this handle */
-    int ns2_polls, ns2_alive;
-    uint8_t ns2_count;
-    int ns2_console;                /* asked for its own report, as the console does */
+    int ns2_long;                   /* longest answer, bytes */
+    int ns2_switch_is;              /* what turns its input on, read back; an error is negative */
+    int ns2_buzz, ns2_count;
     int ns2_light;                  /* player shown by its lights, -1: not set yet */
     int ns2_reports, ns2_early;     /* input received; of it, from its first piece alone */
     uint16_t ns2_odd;               /* another handle that sent something */
@@ -387,6 +382,8 @@ struct host {
         long until;
     } le_off[HOST_MAX_PADS];
     int le_off_next;
+    struct { unsigned char addr[6]; uint8_t used, n; } ns2_tries[HOST_MAX_PADS];    /* see ns2.c */
+    unsigned acl_others;        /* ACL packets read that were not for our links */
     link_t *asked;              /* the link a "still there?" question is about */
 };
 
@@ -438,7 +435,7 @@ void le_random(uint8_t *out, int n);
 
 /* ns2.c */
 int  ns2_advert(const host_t *h, const uint8_t *d, int n, uint16_t *pid, int *sync);
-void ns2_begin(link_t *l, uint16_t pid, int sync);
+void ns2_begin(host_t *h, link_t *l, uint16_t pid, int sync);
 void ns2_response(host_t *h, link_t *l, const uint8_t *d, int n);
 void ns2_notification(host_t *h, link_t *l, uint16_t handle, const uint8_t *d, int n);
 void ns2_step(host_t *h, link_t *l, long now);

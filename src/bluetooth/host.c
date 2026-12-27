@@ -1127,7 +1127,19 @@ static void on_acl(host_t *h, const unsigned char *pkt, int len)
     pb = (int)(hdr >> 12) & 3;
     dlen = (int)le16(pkt + 2);
     l = link_by_handle(h, hdr);
-    if (!l || 4 + dlen > len) return;   /* not ours, or cut short */
+    if (!l) {
+        h->acl_others++;
+        return;
+    }
+    if (4 + dlen > len) {               /* cut short; the start may do (AnyController) */
+        if (l->le && pb != 1 && len >= 8 && len - 4 <= (int)sizeof l->rx) {
+            memcpy(l->rx, pkt + 4, (size_t)(len - 4));
+            l->rx_len = len - 4;
+            l->rx_need = 0;
+            ns2_first_piece(h, l);
+        }
+        return;
+    }
 
     if (pb == 1) {                      /* continuation */
         if (!l->rx_need || l->rx_len + dlen > (int)sizeof l->rx) {

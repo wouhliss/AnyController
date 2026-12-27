@@ -41,6 +41,8 @@ typedef struct hci_ops {
     /* AnyController, optional: the same for ACL reads. With none, the data of
      * the system's own links (the DualSense's input) all goes to the system. */
     void (*acl_reads)(void *ctx, int n);
+    /* AnyController: ACL packets read so far, those cut short, failed reads. */
+    void (*acl_counts)(void *ctx, unsigned out[3]);
     /* Optional: the length asked of each event read. One packet (the
      * default) splits a long event among whoever reads; a larger one ends on
      * the event's short last packet, so each read holds whole events. */
