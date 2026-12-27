@@ -844,6 +844,7 @@ typedef struct {
     int joycon;
     struct { int16_t mid[2], up[2], down[2]; uint8_t set; } cal[2];
 } ns2_ctx;
+_Static_assert(sizeof(ns2_ctx) <= PROFILE_CTX_MAX, "PROFILE_CTX_MAX is too small");
 
 static void ns2_setup(void *ctx, uint16_t vid, uint16_t pid)
 {

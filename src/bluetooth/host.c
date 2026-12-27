@@ -298,35 +298,43 @@ static acl_pool *pool_of(host_t *h, const link_t *l)
  * frame is dropped; everything sent here is retried or refreshed. */
 int l2_send(host_t *h, link_t *l, unsigned cid, const unsigned char *d, int len)
 {
-    unsigned char pkt[HCI_PKT_MAX];
+    unsigned char frame[HCI_PKT_MAX], pkt[HCI_PKT_MAX];
     acl_pool *pool = pool_of(h, l);
-    unsigned mtu = l->le && h->le_separate ? h->le_mtu : h->acl_mtu;
+    int mtu = (int)(l->le && h->le_separate ? h->le_mtu : h->acl_mtu);
+    int total = 4 + len, at, part;
 
     if (!l->connected) return 0;
-    if (8 + len > (int)sizeof pkt || (mtu && 4 + len > (int)mtu)) {
+    if (!mtu) mtu = total;
+    /* AnyController: an LE buffer may hold no more than 27 bytes, so a frame
+     * for an LE pad is cut in pieces if it has to be. */
+    if (4 + total > (int)sizeof pkt || (total > mtu && !l->le)) {
         log_line("l2cap: %d-byte frame too large", len);
         return 0;
     }
     pool_expire(pool);
-    if (pool->credits <= 0) {
+    if (pool->credits < (total + mtu - 1) / mtu) {
         log_line("l2cap: no controller buffer free, frame dropped");
         return 0;
     }
-    /* Start of a frame: auto-flushable on Classic, non-flushable on LE. */
-    put16(pkt, (l->handle & 0x0FFF) | (l->le ? 0x0000 : 0x2000));
-    put16(pkt + 2, (unsigned)(4 + len));
-    put16(pkt + 4, (unsigned)len);
-    put16(pkt + 6, cid);
-    memcpy(pkt + 8, d, (size_t)len);
-    if (!h->hci.ops->acl_send(h->hci.ctx, pkt, 8 + len)) return 0;
+    put16(frame, (unsigned)len);
+    put16(frame + 2, cid);
+    memcpy(frame + 4, d, (size_t)len);
+    for (at = 0; at < total; at += part) {
+        part = total - at < mtu ? total - at : mtu;
+        /* Start of a frame: auto-flushable on Classic, non-flushable on LE. */
+        put16(pkt, (l->handle & 0x0FFF) | (at ? 0x1000 : l->le ? 0x0000 : 0x2000));
+        put16(pkt + 2, (unsigned)part);
+        memcpy(pkt + 4, frame + at, (size_t)part);
+        if (!h->hci.ops->acl_send(h->hci.ctx, pkt, 4 + part)) return 0;
 
-    pool->credits--;
-    if (pool->count == INFLIGHT_MAX) {
-        pool->head = (pool->head + 1) % INFLIGHT_MAX;
-        pool->count--;
+        pool->credits--;
+        if (pool->count == INFLIGHT_MAX) {
+            pool->head = (pool->head + 1) % INFLIGHT_MAX;
+            pool->count--;
+        }
+        pool->inflight[(pool->head + pool->count) % INFLIGHT_MAX] = now_ms();
+        pool->count++;
     }
-    pool->inflight[(pool->head + pool->count) % INFLIGHT_MAX] = now_ms();
-    pool->count++;
     return 1;
 }
 
