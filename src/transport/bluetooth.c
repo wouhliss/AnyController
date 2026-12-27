@@ -56,13 +56,20 @@
 #define REPICK_MS      2000
 
 /* Which player a controller is. The PS5 does not say who picked a virtual
- * DualSense, so it is worked out: after its PS button, it belongs to whoever
- * signs in or comes to the front, or else to the user in front once a choice
- * has been confirmed. */
+ * DualSense, so it is worked out from what follows a button of that very
+ * controller, and from nothing else: other controllers sign users in and bring
+ * them to the front too.
+ * - PS brings its user to the front;
+ * - Cross in the user picker signs a user in, or brings one to the front;
+ * - if neither happens, Cross picked the user who was in front already. */
 #define PLAYERS_EVERY_MS  500
-#define PICK_MS           60000     /* from the PS button to the choice */
-#define PICKED_MS         1500      /* from Cross to its effect */
-#define PICK_NONE_MS      10000     /* no choice was asked for */
+#define PS_MS             2500      /* from PS to its user in front */
+#define SIGN_IN_MS        15000     /* from Cross to a new user signed in */
+#define PICKED_MS         4000      /* from Cross to its user in front, if that is a change */
+
+/* Circle in the user picker switches a DualSense off, so it does the same
+ * here: the PS5 gets this long to see the button first. */
+#define CANCEL_MS         200
 
 /* A virtual DualSense that refuses input for this long is gone: disconnected
  * from the PS5's own menu. */
@@ -106,7 +113,10 @@ typedef struct {
     long      repick_since;     /* - and + are held, -1: done */
     int       sent_n;           /* sent() */
     uint32_t  sent;
-    long      ps_ms, cross_ms;  /* last pressed, 0: not since user was cleared */
+    bool      sure;             /* user is known, not supposed */
+    long      ps_ms;            /* last pressed, 0: never */
+    long      picked_ms, cross_ms;  /* Cross: first and last time since the picker, 0: not yet */
+    long      cancel_ms;        /* Circle in the picker, 0: no */
     uint32_t  held;             /* buttons of the last input */
     bool      shown;            /* show_buttons(): a button is down */
 } Pad;
@@ -132,8 +142,9 @@ static void give_vpad(int slot)
     Pad *p = &pads[slot];
 
     p->refused_since = 0;
-    p->user = 0;                /* a new one belongs to nobody */
-    p->ps_ms = p->cross_ms = 0;
+    p->user = 0;                /* a new one belongs to nobody: the PS5 asks */
+    p->sure = false;
+    p->ps_ms = p->picked_ms = p->cross_ms = p->cancel_ms = 0;
     p->vpad = vpad_create(VPAD_DEFAULT_USER);
     if (!p->vpad) {
         log_show("slot %d: the PS5 refused a virtual DualSense (errno %d)", slot, errno);
@@ -175,7 +186,10 @@ static void part(int slot, int keep)
         pads[keep].vpad = pads[gone].vpad;
         pads[keep].refused_since = pads[gone].refused_since;
         pads[keep].user = pads[gone].user;
+        pads[keep].sure = pads[gone].sure;
         pads[keep].ps_ms = pads[gone].ps_ms;
+        pads[keep].picked_ms = pads[gone].picked_ms;
+        pads[keep].cross_ms = pads[gone].cross_ms;
         pads[gone].vpad = NULL;
     }
     pads[slot].partner = pads[other].partner = -1;
@@ -296,17 +310,24 @@ static void on_connect(void *ud, int slot, const pad_info *info)
     log_line("slot %d: %s (%04x:%04x)", slot, info->profile, info->vid, info->pid);
 }
 
+/* Set once the PS5 has said who its players are. Without that, a controller
+ * never gets a user, and Circle must stay an ordinary button. */
+static bool players_known;
+
 static void note_buttons(Pad *p, uint32_t buttons, long now)
 {
     uint32_t pressed = buttons & ~p->held;
 
     p->held = buttons;
-    if (pressed & PAD_PS) {
+    if (pressed & PAD_PS)
         p->ps_ms = now;
-        p->cross_ms = 0;
-    }
-    if (pressed & PAD_CROSS)
+    if (pressed & PAD_CROSS) {
         p->cross_ms = now;
+        if (!p->picked_ms)
+            p->picked_ms = now;
+    }
+    if ((pressed & PAD_CIRCLE) && players_known && !p->user && !p->picked_ms && !p->cancel_ms)
+        p->cancel_ms = now;
 }
 
 /* The PS5 keeps a virtual DualSense with the user it was given to. A new one
@@ -436,25 +457,39 @@ static void on_system_pad_freed(void *ud)
     hooks.notify("The DualSense was stuck and should be free now. Press its PS button again");
 }
 
-/* The PS5 took a virtual DualSense away: switch its controller off too, as a
- * real one would be. */
+/* Switches a controller off, both halves of a pair. */
+static void switch_off(int slot)
+{
+    int other = pads[slot].partner;
+
+    if (other >= 0) {
+        part(slot, slot);
+        pads[other].used = false;
+        host_power_off(host, other);
+    }
+    take_vpad(slot);
+    pads[slot].used = false;
+    host_power_off(host, slot);
+}
+
+/* The PS5 took a virtual DualSense away, or its user picker was left with
+ * Circle: the controller is switched off too, as a DualSense would be. */
 static void follow_removed_pads(long now)
 {
     for (int i = 0; i < HOST_MAX_PADS; i++) {
         Pad *p = &pads[i];
-        int other = p->used ? p->partner : -1;
 
-        if (!p->vpad || !p->refused_since || now - p->refused_since < VPAD_GONE_MS)
+        if (!p->used || !p->vpad)
             continue;
-        log_line("slot %d: disconnected by the console, switching the controller off", i);
-        if (other >= 0) {           /* both halves of a pair */
-            part(i, i);
-            pads[other].used = false;
-            host_power_off(host, other);
+        if (p->cancel_ms && now - p->cancel_ms >= CANCEL_MS) {
+            log_line("slot %d: no user picked, switching the controller off", i);
+            hooks.notify("%s switched off: no user was picked. Press a button on it to try again",
+                         p->partner >= 0 ? "Joy-Con pair" : p->name);
+            switch_off(i);
+        } else if (p->refused_since && now - p->refused_since >= VPAD_GONE_MS) {
+            log_line("slot %d: disconnected by the console, switching the controller off", i);
+            switch_off(i);
         }
-        take_vpad(i);
-        p->used = false;
-        host_power_off(host, i);
     }
 }
 
@@ -468,12 +503,45 @@ static void remove_pads(void)
 
 /* ---- players ------------------------------------------------------------- */
 
-static void set_user(int slot, int32_t user, const char *why)
+static void set_user(int slot, int32_t user, bool sure, const char *why)
 {
+    pads[slot].sure = sure;
     if (pads[slot].user == user)
         return;
     pads[slot].user = user;
     log_line("slot %d: user %#x (%s)", slot, (unsigned)user, why);
+}
+
+/* Which of our controllers a change comes from: the one that pressed the button
+ * for it last, not too long ago. -1: none, so another controller did it. */
+static int by_ps(long now)
+{
+    int slot = -1;
+
+    for (int i = 0; i < HOST_MAX_PADS; i++) {
+        const Pad *p = &pads[i];
+        if (p->used && p->vpad && p->ps_ms && now - p->ps_ms <= PS_MS &&
+            (slot < 0 || p->ps_ms > pads[slot].ps_ms))
+            slot = i;
+    }
+    return slot;
+}
+
+static int by_cross(long now, long within)
+{
+    int slot = -1;
+    long latest = 0;
+
+    for (int i = 0; i < HOST_MAX_PADS; i++) {
+        const Pad *p = &pads[i];
+        /* Once it is supposed to have a user, its Cross is part of a game. */
+        long pressed = p->user ? p->picked_ms : p->cross_ms;
+        if (p->used && p->vpad && !p->sure && pressed && now - pressed <= within && pressed > latest) {
+            slot = i;
+            latest = pressed;
+        }
+    }
+    return slot;
 }
 
 /* The first question to the PS5 leaves a file behind until it is answered. If
@@ -515,7 +583,8 @@ static void show_players(long now)
     static long next_ms;
     static enum { UNASKED, ANSWERED, REFUSED } answer;
     Players cur;
-    int asking = -1;            /* the pad whose PS button was pressed last */
+    int slot;
+    int32_t joined = 0;
     bool playing = false;
 
     if (now < next_ms || answer == REFUSED)
@@ -528,44 +597,33 @@ static void show_players(long now)
         return;
     if (answer == UNASKED) {
         answer = first_question(&last) ? ANSWERED : REFUSED;
+        players_known = answer == ANSWERED;
         return;
     }
     if (!players_read(&cur))
         return;
+    if (memcmp(&cur, &last, sizeof(cur)) != 0)
+        log_line("users: %#x %#x %#x %#x, in front %#x", (unsigned)cur.user[0], (unsigned)cur.user[1],
+                 (unsigned)cur.user[2], (unsigned)cur.user[3], (unsigned)cur.front);
+    for (int i = 0; i < PLAYERS_MAX; i++)
+        if (cur.user[i] && !player_number(&last, cur.user[i]))
+            joined = cur.user[i];
+    if (joined && (slot = by_cross(now, SIGN_IN_MS)) >= 0)
+        set_user(slot, joined, true, "signed in");
+    if (cur.front != last.front && player_number(&cur, cur.front)) {
+        if ((slot = by_ps(now)) >= 0)
+            set_user(slot, cur.front, true, "came to the front with PS");
+        else if (!joined && (slot = by_cross(now, PICKED_MS)) >= 0)
+            set_user(slot, cur.front, true, "came to the front with Cross");
+    }
     for (int i = 0; i < HOST_MAX_PADS; i++) {
         Pad *p = &pads[i];
         if (!p->used || !p->vpad)
             continue;
         if (p->user && !player_number(&cur, p->user))
-            set_user(i, 0, "signed out");
-        if (p->ps_ms && now - p->ps_ms < PICK_MS && (asking < 0 || p->ps_ms > pads[asking].ps_ms))
-            asking = i;
-    }
-    if (memcmp(&cur, &last, sizeof(cur)) != 0)
-        log_line("users: %#x %#x %#x %#x, in front %#x", (unsigned)cur.user[0], (unsigned)cur.user[1],
-                 (unsigned)cur.user[2], (unsigned)cur.user[3], (unsigned)cur.front);
-    if (asking >= 0) {
-        const Pad *p = &pads[asking];
-        int32_t joined = 0;
-
-        for (int i = 0; i < PLAYERS_MAX; i++)
-            if (cur.user[i] && !player_number(&last, cur.user[i]))
-                joined = cur.user[i];
-        if (joined)
-            set_user(asking, joined, "signed in");
-        else if (cur.front != last.front && player_number(&cur, cur.front))
-            set_user(asking, cur.front, "came to the front");
-        else if (!p->user && player_number(&cur, cur.front) &&
-                 (p->cross_ms ? now - p->cross_ms > PICKED_MS : now - p->ps_ms > PICK_NONE_MS)) {
-            static bool told;
-            set_user(asking, cur.front, "in front");
-            /* Nobody signed in for it, so it may share its user with the
-             * DualSense, and then the PS5 listens to that one. */
-            if (!told)
-                hooks.notify("If your buttons do nothing, the DualSense has this user. "
-                             "Turn it off, or hold - and + for 2 seconds to pick another user");
-            told = true;
-        }
+            set_user(i, 0, false, "signed out");
+        else if (!p->user && p->picked_ms && now - p->picked_ms > PICKED_MS && player_number(&cur, cur.front))
+            set_user(i, cur.front, false, "in front already");
     }
     last = cur;
 

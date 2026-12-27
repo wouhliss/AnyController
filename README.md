@@ -18,7 +18,7 @@ Use non-PlayStation controllers on a jailbroken PS5. AnyController is an ELF pay
 |---|---|---|
 | Nintendo Switch Pro Controller | USB or Bluetooth | Working |
 | Joy-Con (L) and (R), as a pair or one each, held sideways | Bluetooth | Not tested yet |
-| Joy-Con 2 (L) and (R), as a pair or one each, held sideways | Bluetooth | A pair connects and sends its input; still being tested |
+| Joy-Con 2 (L) and (R), as a pair or one each, held sideways | Bluetooth | Working |
 | Nintendo Switch 2 Pro Controller | Bluetooth | Not tested yet |
 | Nintendo Switch Online SNES, N64 and Mega Drive / Genesis controllers | USB or Bluetooth | Not tested yet |
 | Nintendo Switch Online NES controllers, Wii U Pro Controller, Wii Remote | Bluetooth | Not tested yet |
@@ -56,15 +56,16 @@ Get `anycontroller.elf` from the **[latest release](https://github.com/wouhliss/
 
 Sending the payload again replaces the copy that's already running.
 
-### Which user to pick
+### Picking a user
 
-**Pick a user who isn't using the DualSense.** The PS5 listens to one controller per user, so with the DualSense's user the new controller may do nothing but open the PS menu. You can:
+The PS5 asks who is playing, as with a new DualSense. Buttons go **by position**: the bottom one is Cross and confirms, the right one is Circle and goes back. On Nintendo controllers that is **B to confirm and A to go back**.
 
-- pick another user, or a guest; or
-- turn the DualSense off, and press the PS button on the new controller; or
-- let both share a user: turn on **Settings → Accessibility → Controllers → Use Second Controller for Assistance** (not tested with AnyController).
+With a Bluetooth controller:
 
-Picked the wrong one? With a Bluetooth controller, **hold − and + (Create and Options) for 2 seconds** and the PS5 asks again.
+- **Circle in the user picker switches it off**, like a DualSense. Press a button on it to connect it again.
+- **To pick another user later,** hold − and + (Create and Options) for 2 seconds.
+
+If a game doesn't react to the new controller, give it another user than the DualSense's.
 
 ## Bluetooth
 
