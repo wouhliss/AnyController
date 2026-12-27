@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #define STATE_DIR      "/data/anycontroller"
+#define PS5_LOG_PATH      STATE_DIR "/ps5.log"
 #define LOG_PATH       STATE_DIR "/bluetooth.log"
 #define DB_PATH        STATE_DIR "/pads.db"
 #define OFF_FLAG       STATE_DIR "/no_bluetooth"
@@ -534,6 +535,7 @@ static bool told_by_ps5;        /* its log names the owners */
 static void read_console_log(long now)
 {
     static int shown;
+    static char last_line[256];
     static const char *source;
     static bool told;
     uint32_t devices[HOST_MAX_PADS];
@@ -550,7 +552,7 @@ static void read_console_log(long now)
             console_log_close();
         return;
     }
-    while (console_log_next(devices, n, &news)) {
+    while (console_log_next(devices, n, ANYCONTROLLER_DEBUG && shown < 1000, &news)) {
         Pad *p = NULL;
         int slot = -1;
 
@@ -559,25 +561,35 @@ static void read_console_log(long now)
                 slot = slots[i];
                 p = &pads[slot];
             }
-        if (ANYCONTROLLER_DEBUG && shown < 150) {
+        if (ANYCONTROLLER_DEBUG && shown < 1000 && strcmp(news.line, last_line) != 0) {
             shown++;
-            log_line("PS5 on slot %d: %.170s", slot, news.line);
+            snprintf(last_line, sizeof(last_line), "%s", news.line);
+            if (p)
+                log_line("PS5 on slot %d: %.230s", slot, news.line);
+            else
+                log_line("PS5: %.230s", news.line);
         }
+        if (!p)
+            continue;
         if (news.event == CONSOLE_GONE) {
             p->gone = true;
         } else if (news.event == CONSOLE_OWNER) {
             told_by_ps5 = true;
             if (news.user)
                 p->orphan_ms = 0;
-            else if (p->user && p->sure)
+            else if (p->user && !p->orphan_ms)
                 p->orphan_ms = now;
-            set_user(slot, news.user, news.user != 0, "says the PS5");
+            if (news.user)
+                set_user(slot, news.user, true, "says the PS5");
         }
     }
     if (!told || source != console_log_source()) {
         told = true;
         source = console_log_source();
-        log_line("the PS5's log: %s", source ? source : "not to be had, players are worked out");
+        if (source)
+            log_line("the PS5's log: %s", source);
+        else
+            log_show("the PS5's log cannot be read: turning off from its menu goes unnoticed");
     }
 }
 
@@ -802,9 +814,9 @@ static void try_open(void)
 
 /* ---- public -------------------------------------------------------------- */
 
-static void show_line(const char *line)
+static int show_line(const char *line)
 {
-    hooks.notify("%s", line);
+    return hooks.debug(line);
 }
 
 void bt_init(const BtHooks *h)
@@ -814,8 +826,10 @@ void bt_init(const BtHooks *h)
     log_open(LOG_PATH);
     log_line("=== AnyController %d.%d.%d%s ===", ANYCONTROLLER_VERSION_MAJOR,
              ANYCONTROLLER_VERSION_MINOR, ANYCONTROLLER_VERSION_PATCH, ANYCONTROLLER_VERSION_SUFFIX);
-    if (ANYCONTROLLER_DEBUG)
+    if (ANYCONTROLLER_DEBUG) {
         log_screen(show_line);
+        console_log_copy(PS5_LOG_PATH);
+    }
     /* Pairings last for one run, as in AnyPad PS5: keys left over from an
      * earlier run are what its author found pads failing to reconnect on. */
     host_store_prune(DB_PATH);
@@ -866,8 +880,10 @@ bool bt_poll(int wait_ms)
 
 void bt_shutdown(void)
 {
+    log_screen(NULL);
     close_chip();
     host_store_prune(DB_PATH);
+    console_log_copy(NULL);
     log_line("stopped");
     log_close();
 }

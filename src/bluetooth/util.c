@@ -3,6 +3,7 @@
 #include <time.h>
 
 long (*ph_clock_hook)(void);
+volatile long stop_limit;
 
 long now_ms(void)
 {

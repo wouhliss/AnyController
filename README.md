@@ -62,7 +62,7 @@ The PS5 asks who is playing, as with a new DualSense. Buttons go **by position**
 
 With a Bluetooth controller:
 
-- **Circle in the user picker switches it off**, like a DualSense, and so does turning it off from the PS5 menu. Press a button on it to connect it again.
+- **Circle in the user picker switches it off**, like a DualSense, and so does signing its user out. Press a button on it to connect it again.
 - **To pick another user later,** hold − and + (Create and Options) for 2 seconds.
 
 If a game doesn't react to the new controller, give it another user than the DualSense's.
@@ -74,7 +74,8 @@ There is no pairing menu. While the PS5 is awake, AnyController looks for contro
 - **Several controllers:** pair them one after another, each within a minute of the last. Later on, put down the Bluetooth controllers already connected for 10 seconds first: searching slows them down, so it isn't done while someone is playing.
 - **Any controller in pairing mode nearby is picked up**, including one you meant to pair with something else.
 - **Pairings last until the payload stops** (Switch 2 controllers keep theirs). Until then a controller that was switched off reconnects when switched on. After 10 minutes off it may need pairing again.
-- **Switching a controller off:** it is switched off when the payload stops and when the PS5 goes to rest mode. Turning it off from the PS5 menu does the same (not confirmed on a console yet). On a Switch Pro Controller you can also press the sync button once.
+- **Switching a controller off:** it is switched off when the payload stops and when the PS5 goes to rest mode. "Turn off" in the PS5 menu does not reach it yet. On a Switch Pro Controller you can also press the sync button once.
+- **Stopping the payload** (from Payload Manager, for example) switches the controllers off and shows "AnyController stopped". Sending it again replaces the running copy and only shows the start message.
 - **Turning Bluetooth off:** create an empty file `/data/anycontroller/no_bluetooth` and send the payload again. USB controllers keep working.
 - **Problems:** the log is `/data/anycontroller/bluetooth.log`. It contains your controllers' Bluetooth addresses.
 
@@ -98,7 +99,7 @@ Joy-Con 2 and the Switch 2 Pro Controller connect over Bluetooth only; a cable j
 
 ### Test versions
 
-Versions such as `0.4.1-beta.1` show numbered `[debug …]` messages on the screen while a controller connects. When reporting a problem, a photo of the last few is enough. Every version also writes them to `/data/anycontroller/bluetooth.log`, which can be copied over FTP.
+Versions such as `0.4.1-beta.1` show numbered `[debug …]` messages on the screen while a controller connects. When reporting a problem, a photo of the last few is enough. Every version also writes them to `/data/anycontroller/bluetooth.log`, which can be copied over FTP. Test versions also write everything the PS5 itself logs while a controller is connected to `/data/anycontroller/ps5.log`. That can include user names and what you were running, so look through it before you post it anywhere public.
 
 ### The DualSense blinking blue
 

@@ -16,6 +16,8 @@
 typedef struct {
     /* On-screen notification, printf style. */
     void (*notify)(const char *fmt, ...);
+    /* The same for a debug line. False: not now. */
+    bool (*debug)(const char *text);
     /* Called whenever the Bluetooth host waits for the chip, so USB pads keep
      * being served. Must not call back into this layer. */
     void (*idle)(void);
@@ -33,7 +35,8 @@ bool bt_poll(int wait_ms);
 void bt_sleep(void);
 void bt_wake(void);
 
-/* Switch the pads off, put the chip's settings back and let go of it. */
+/* Switch the pads off, put the chip's settings back and let go of it, before
+ * stop_limit (util.h) if that is set. */
 void bt_shutdown(void);
 
 #endif /* TRANSPORT_BLUETOOTH_H */

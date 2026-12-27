@@ -11,7 +11,7 @@
 typedef enum {
     CONSOLE_OWNER,      /* the device was given to `user`, 0: to nobody */
     CONSOLE_GONE,       /* the device was disconnected */
-    CONSOLE_OTHER,      /* another line about it */
+    CONSOLE_OTHER,      /* another line about it, or about another controller (device 0) */
 } ConsoleEvent;
 
 typedef struct {
@@ -22,8 +22,13 @@ typedef struct {
 } ConsoleNews;
 
 /* Next news about one of `devices` (n of them), or false if there is none now.
- * Opens the log when it is needed. */
-bool console_log_next(const uint32_t *devices, int n, ConsoleNews *news);
+ * With `all`, also what is said about other controllers. Opens the log when it
+ * is needed. */
+bool console_log_next(const uint32_t *devices, int n, bool all, ConsoleNews *news);
+
+/* Test versions: everything the PS5 logs while it is read here also goes to this
+ * file. Past 2 MB it becomes path.1 and a new one starts. NULL: no more. */
+void console_log_copy(const char *path);
 
 /* Lets the log go: others may be waiting to read it. */
 void console_log_close(void);

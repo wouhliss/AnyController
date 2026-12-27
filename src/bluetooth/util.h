@@ -9,6 +9,11 @@
 long now_ms(void);
 extern long (*ph_clock_hook)(void);
 
+/* AnyController: once the payload has to stop, no wait may last past `at` (on
+ * now_ms()). wait_until() gives the end of a wait with that in mind. */
+extern volatile long stop_limit;    /* 0: not stopping */
+static inline long wait_until(long at) { return stop_limit && stop_limit < at ? stop_limit : at; }
+
 /* HCI, L2CAP and HID are little-endian; SDP is big-endian. */
 static inline unsigned le16(const unsigned char *p) { return (unsigned)p[0] | (unsigned)p[1] << 8; }
 static inline unsigned be16(const unsigned char *p) { return (unsigned)p[0] << 8 | p[1]; }

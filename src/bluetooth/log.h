@@ -12,7 +12,7 @@ void log_line(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
  * are numbered and shown one at a time, by log_screen_tick(). Without
  * log_screen() it is log_line(). */
 void log_show(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-void log_screen(void (*show)(const char *line));
+void log_screen(int (*show)(const char *line));     /* 0: not now, NULL: no more */
 void log_screen_tick(void);
 const char *log_last_shown(void);
 

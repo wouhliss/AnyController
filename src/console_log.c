@@ -7,13 +7,17 @@
  *   SCE_MBUS_EVENT_DEVICE_OWNER_CHANGED [DeviceId:0x5030d][UserId:0x109f66dc]
  *   SCE_MBUS_EVENT_DEVICE_REMOVED [DeviceId:0x5030d][SubType:22][REASON:0]
  *
+ * and now and then a table of them all, under a "[CIM]  Pad" header:
+ *
+ *   [CIM] [0] 0x5030d 0x109f66dc ...
+ *
  * The id is the handle that /dev/hid gave for the virtual pad. Nothing else
  * tells a payload any of this: the PS5 goes on accepting the input of a pad
  * that was switched off from its menu.
  *
  * /dev/klog has a single reader. If a log server has it, it is asked instead,
  * on its usual TCP port. The idea of following these lines is from AnyPad PS5
- * and its fork sbihaiko/any-pad.
+ * and its fork sbihaiko/any-pad; the table is known from PS5_DevLoop.
  */
 
 #include "../include/console_log.h"
@@ -23,6 +27,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -31,14 +36,19 @@
 
 #define SERVER_PORT   3232
 #define RETRY_S       20
+#define COPY_MAX      (2L << 20)
+#define SILENT_S      15    /* a server that sends nothing is no use */
 
 static int         fd = -1;
 static const char *source;
-static time_t      retry_at;
+static time_t      retry_at, opened_at;
+static bool        heard, avoid_server;
 static char        buf[4096];
 static size_t      buf_len, buf_at;
 static char        line[1024];
 static size_t      line_len;
+static FILE       *copy;
+static char        copy_path[128];
 
 static time_t now_s(void)
 {
@@ -58,8 +68,10 @@ static bool open_log(void)
         return false;
     retry_at = now_s() + RETRY_S;
     line_len = buf_len = buf_at = 0;
+    opened_at = now_s();
+    heard = false;
 
-    s = socket(AF_INET, SOCK_STREAM, 0);
+    s = avoid_server ? -1 : socket(AF_INET, SOCK_STREAM, 0);
     if (s >= 0) {
         memset(&sin, 0, sizeof(sin));
         sin.sin_family = AF_INET;
@@ -75,6 +87,8 @@ static bool open_log(void)
     }
     fd = open("/dev/klog", O_RDONLY | O_NONBLOCK);
     source = fd >= 0 ? "/dev/klog" : NULL;
+    if (fd < 0)
+        avoid_server = false;
     return fd >= 0;
 }
 
@@ -86,6 +100,32 @@ void console_log_close(void)
     source = NULL;
     retry_at = 0;
     line_len = buf_len = buf_at = 0;
+}
+
+void console_log_copy(const char *path)
+{
+    if (copy)
+        fclose(copy);
+    copy = path ? fopen(path, "w") : NULL;
+    if (path && path != copy_path)
+        snprintf(copy_path, sizeof(copy_path), "%s", path);
+}
+
+static void copy_line(void)
+{
+    struct timespec ts;
+
+    if (!copy)
+        return;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    fprintf(copy, "[%8ld] %s\n", (long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000, line);
+    fflush(copy);
+    if (ftell(copy) >= COPY_MAX) {
+        char old[sizeof(copy_path) + 2];
+        snprintf(old, sizeof(old), "%s.1", copy_path);
+        rename(copy_path, old);
+        console_log_copy(copy_path);
+    }
 }
 
 const char *console_log_source(void)
@@ -114,9 +154,17 @@ static bool next_line(void)
                 close(fd);          /* the server stopped, for one */
                 fd = -1;
                 source = NULL;
+            } else if (!heard && !avoid_server && now_s() - opened_at >= SILENT_S &&
+                       strcmp(source, "/dev/klog") != 0) {
+                close(fd);
+                fd = -1;
+                source = NULL;
+                avoid_server = true;
+                retry_at = 0;
             }
             return false;
         }
+        heard = true;
         buf_len = (size_t)n;
         buf_at = 0;
     }
@@ -138,34 +186,98 @@ static bool number_after(const char *s, const char *key, uint32_t *value)
     return true;
 }
 
-bool console_log_next(const uint32_t *devices, int n, ConsoleNews *news)
+/* Whether the line names the device, as 0x5030d, 0x000000000005030d or 328461. */
+static bool names(const char *s, uint32_t id)
+{
+    char text[12];
+
+    for (int hex = 0; hex < 2; hex++) {
+        size_t len = (size_t)snprintf(text, sizeof(text), hex ? "%x" : "%u", (unsigned)id);
+        for (const char *p = s; (p = strstr(p, text)) != NULL; p++) {
+            const char *before = p;
+            if (isxdigit((unsigned char)p[len]))
+                continue;
+            while (before > s && before[-1] == '0')
+                before--;
+            if (hex ? before > s && (before[-1] == 'x' || before[-1] == 'X')
+                    : before == s || !isxdigit((unsigned char)before[-1]))
+                return true;
+        }
+    }
+    return false;
+}
+
+/* What the PS5 may call the end of a controller. */
+static bool says_gone(const char *s)
+{
+    static const char *const words[] = {
+        "device_removed", "device_deleted", "disconnect event", "disconnectdevice",
+        "turnoff", "turn off", "turn_off", "poweroff", "power off", "power_off",
+    };
+    char low[sizeof(line)];
+    size_t n = 0;
+
+    for (; s[n]; n++)
+        low[n] = (char)tolower((unsigned char)s[n]);
+    low[n] = '\0';
+    for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); i++)
+        if (strstr(low, words[i]))
+            return true;
+    return false;
+}
+
+/* A row of the table: "[CIM] [0] 0x<device> 0x<user> ...". */
+static bool table_row(const char *s, uint32_t *id, uint32_t *user)
+{
+    const char *p = strstr(s, "[CIM] [");
+    char *end;
+
+    if (!p || !isdigit((unsigned char)p[7]) || !(p = strstr(p, "0x")))
+        return false;
+    *id = (uint32_t)strtoull(p, &end, 16);
+    if (!(p = strstr(end, "0x")))
+        return false;
+    *user = (uint32_t)strtoull(p, NULL, 16);
+    return true;
+}
+
+/* Users have large numbers; 0, 0xfe, 0xff and -1 stand for nobody. */
+static int32_t real_user(uint32_t user)
+{
+    return user < 0x100 || user >= 0xFFFFFF00u ? 0 : (int32_t)user;
+}
+
+bool console_log_next(const uint32_t *devices, int n, bool all, ConsoleNews *news)
 {
     if (!open_log())
         return false;
     for (int lines = 0; lines < 200 && next_line(); lines++) {
-        uint32_t id, user;
+        uint32_t id = 0, user = 0;
+        bool row;
 
         /* Our own messages come back through the same log. */
         if (strstr(line, "[AnyController]"))
             continue;
-        if (!number_after(line, "DeviceId", &id) && !number_after(line, "deviceId", &id) &&
-            !number_after(line, "DeviceID", &id))
-            continue;
+        copy_line();
+        row = table_row(line, &id, &user);
+        news->line = line;
+        news->user = 0;
+        news->event = CONSOLE_OTHER;
         for (int i = 0; i < n; i++) {
-            if (devices[i] != id)
+            if (row ? id != devices[i] : !names(line, devices[i]))
                 continue;
-            news->device = id;
-            news->user = 0;
-            news->line = line;
-            news->event = CONSOLE_OTHER;
-            if (strstr(line, "DEVICE_REMOVED") || strstr(line, "DEVICE_DELETED") ||
-                strstr(line, "disconnect event")) {
+            news->device = devices[i];
+            if (says_gone(line)) {
                 news->event = CONSOLE_GONE;
-            } else if (strstr(line, "DEVICE_OWNER_CHANGED") && number_after(line, "UserId", &user)) {
+            } else if (row || (strstr(line, "DEVICE_OWNER_CHANGED") &&
+                               number_after(line, "UserId", &user))) {
                 news->event = CONSOLE_OWNER;
-                /* 0xff and -1 are nobody. */
-                news->user = user == 0xFF || user == 0xFFFFFFFFu ? 0 : (int32_t)user;
+                news->user = real_user(user);
             }
+            return true;
+        }
+        if (all && (row || strstr(line, "MBUS") || strstr(line, "LOGIN MGR") || strstr(line, "[CIM]"))) {
+            news->device = 0;
             return true;
         }
     }

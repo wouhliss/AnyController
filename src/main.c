@@ -6,8 +6,10 @@
  */
 
 #include "bluetooth/log.h"
+#include "bluetooth/util.h"
 #include "../include/anycontroller.h"
 #include "../include/controller.h"
+#include "../include/notice.h"
 #include "../include/vpad.h"
 #include "../include/transport/usb.h"
 #include "../include/transport/bluetooth.h"
@@ -17,13 +19,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <stdarg.h>
 #include <unistd.h>
 #include <signal.h>
+#include <fcntl.h>
 #include <time.h>
 #include <errno.h>
 #include <sys/types.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
 #include <sys/sysctl.h>
 #include <sys/user.h>
 
@@ -36,32 +39,18 @@
 #define OLD_NAME        "payload.elf"
 #define SCAN_EVERY_N    3   /* frames between USB rescans (~25ms) */
 
-/* How long to wait for a replaced instance to exit. It has Bluetooth pads to
- * switch off and chip settings to put back, and gives up on that after
- * STOP_MAX_S. */
-#define STOP_MAX_S      10
+/* Stopping. Payload Manager asks with SIGTERM and kills the process 1.5 seconds
+ * later, so everything has to be over by then: whatever goes on when the signal
+ * comes gets STOP_NOTICE_MS to end, the controllers are switched off and the
+ * chip is put back by STOP_WORK_MS, and at STOP_MAX_MS the process leaves
+ * whatever it is doing. All from the signal. */
+#define STOP_NOTICE_MS  250
+#define STOP_WORK_MS    1000
+#define STOP_MAX_MS     1250
+
+/* How long to wait for a replaced instance to exit. Versions up to 0.4.1-beta.8
+ * took up to 10 seconds. */
 #define TAKEOVER_MS     12000
-
-typedef struct {
-    char useless1[45];
-    char message[3075];
-} notify_request_t;
-
-int sceKernelSendNotificationRequest(int, notify_request_t *, size_t, int);
-
-static void notify(const char *fmt, ...)
-{
-    notify_request_t req;
-    va_list args;
-
-    memset(&req, 0, sizeof(req));
-    va_start(args, fmt);
-    vsnprintf(req.message, sizeof(req.message), fmt, args);
-    va_end(args);
-
-    sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
-    klog_printf("[AnyController] %s\n", req.message);
-}
 
 static Controller controllers[MAX_CONTROLLERS];
 static Vpad      *vpads[MAX_CONTROLLERS];
@@ -69,10 +58,19 @@ static Vpad      *vpads[MAX_CONTROLLERS];
 static volatile bool running = true;
 static bool awake = true;
 
+static volatile long stop_asked_ms;     /* 0: not yet */
+
 static void signal_handler(int sig)
 {
+    const struct itimerval end = { { 0, 0 }, { STOP_MAX_MS / 1000, STOP_MAX_MS % 1000 * 1000 } };
+
     (void)sig;
+    if (stop_asked_ms)
+        return;                 /* asked twice: the time is not started again */
+    stop_asked_ms = now_ms();
+    stop_limit = stop_asked_ms + STOP_NOTICE_MS;
     running = false;
+    setitimer(ITIMER_REAL, &end, NULL);
 }
 
 static uint64_t get_time_us(void)
@@ -95,26 +93,51 @@ static bool is_payload_process(pid_t pid)
            (strcmp(kp.ki_comm, PROCESS_NAME) == 0 || strcmp(kp.ki_comm, OLD_NAME) == 0);
 }
 
-/* Stop a previously deployed instance so two copies don't fight over the
- * same USB device, then record our own pid. */
+/* The pid in PID_FILE, 0 if there is none. Used in signal handlers. */
+static int recorded_pid(void)
+{
+    char text[16] = {0};
+    int pid = 0, fd = open(PID_FILE, O_RDONLY);
+
+    if (fd < 0)
+        return 0;
+    if (read(fd, text, sizeof(text) - 1) > 0)
+        for (const char *p = text; *p >= '0' && *p <= '9'; p++)
+            pid = pid * 10 + (*p - '0');
+    close(fd);
+    return pid;
+}
+
+/* Says that the payload stopped, once, whichever way it does. Not when a new
+ * copy takes over: that one has a message of its own. */
+static void say_stopped(void)
+{
+    static volatile bool said;
+    int pid = recorded_pid();
+
+    if (said || (pid && pid != getpid()))
+        return;
+    said = true;
+    notice_last("AnyController stopped");
+}
+
+/* Record our own pid, then stop a previously deployed instance so two copies
+ * don't fight over the same USB device. In this order, so that it can tell that
+ * it is being replaced. */
 static void take_over_previous_instance(void)
 {
-    FILE *f = fopen(PID_FILE, "r");
-    if (f) {
-        int old = 0;
-        if (fscanf(f, "%d", &old) == 1 && old > 0 && old != getpid() &&
-            is_payload_process(old)) {
-            klog_printf("[AnyController] stopping previous instance pid=%d\n", old);
-            kill(old, SIGTERM);
-            for (int i = 0; i < TAKEOVER_MS / 20 && kill(old, 0) == 0; i++)
-                usleep(20000);
-        }
-        fclose(f);
-    }
-    f = fopen(PID_FILE, "w");
+    int old = recorded_pid();
+    FILE *f = fopen(PID_FILE, "w");
+
     if (f) {
         fprintf(f, "%d\n", getpid());
         fclose(f);
+    }
+    if (old > 0 && old != getpid() && is_payload_process(old)) {
+        klog_printf("[AnyController] stopping previous instance pid=%d\n", old);
+        kill(old, SIGTERM);
+        for (int i = 0; running && i < TAKEOVER_MS / 20 && kill(old, 0) == 0; i++)
+            usleep(20000);
     }
 }
 
@@ -193,7 +216,7 @@ static void expire_grace(uint64_t now)
     for (int i = 0; i < MAX_CONTROLLERS; i++) {
         if (stats[i].grace_deadline_us && now >= stats[i].grace_deadline_us) {
             const char *name = controllers[i].driver ? controllers[i].driver->name : "Controller";
-            notify("%s disconnected", name);
+            notice("%s disconnected", name);
             drop_slot(i, "did not come back");
         }
     }
@@ -266,7 +289,7 @@ static void attach_new_controllers(void)
             next_attach_us = get_time_us() + RETRY_BACKOFF_US;
             if (!vpad_failure_notified) {
                 vpad_failure_notified = true;
-                notify("AnyController: could not create virtual DualSense");
+                notice("AnyController: could not create virtual DualSense");
             }
             return;
         }
@@ -274,7 +297,7 @@ static void attach_new_controllers(void)
         ctrl->state = CTRL_STATE_CONNECTED;
         klog_printf("[AnyController] slot %d: %s -> vpad handle=%d\n",
                     i, ctrl->driver->name, vpads[i]->handle);
-        notify("%s connected as DualSense", ctrl->driver->name);
+        notice("%s connected as DualSense", ctrl->driver->name);
     }
 }
 
@@ -368,6 +391,8 @@ static void service_usb(void)
     static uint64_t next_us;
     static unsigned frame;
 
+    notice_tick();
+
     uint64_t now = get_time_us();
     if (!running || !awake || now < next_us)
         return;
@@ -383,11 +408,13 @@ static void service_usb(void)
     expire_grace(now);
 }
 
-/* A chip that stopped answering must not keep the process, and with it the
- * chip, alive. The kernel frees both on exit. */
+/* The time to stop is over, whatever still goes on. The virtual pads outlive
+ * the process, so they go first; the kernel frees the rest. */
 static void stop_timeout(int sig)
 {
     (void)sig;
+    vpad_shutdown();
+    say_stopped();
     _exit(0);
 }
 
@@ -423,11 +450,15 @@ static bool console_awake(void)
     return awake;
 }
 
-/* Test versions: says on the screen that the payload crashed, and where. */
+/* Says on the screen that the payload crashed, and in test versions where. */
 static void on_crash(int sig)
 {
     signal(sig, SIG_DFL);
-    notify("AnyController crashed (signal %d) after: %s", sig, log_last_shown());
+    vpad_shutdown();
+    if (ANYCONTROLLER_DEBUG)
+        notice_last("AnyController crashed (signal %d) after: %s", sig, log_last_shown());
+    else
+        notice_last("AnyController crashed (signal %d). Send it again", sig);
     raise(sig);
 }
 
@@ -437,13 +468,17 @@ int main(void)
     if (syscall(SYS_thr_set_name, -1, PROCESS_NAME) != 0)
         klog_printf("[AnyController] could not set the process name, errno=%d\n", errno);
 
+    signal(SIGALRM, stop_timeout);
     signal(SIGINT,  signal_handler);
     signal(SIGTERM, signal_handler);
-    if (ANYCONTROLLER_DEBUG) {
-        const int crashes[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGSYS };
-        for (size_t i = 0; i < sizeof(crashes) / sizeof(crashes[0]); i++)
-            signal(crashes[i], on_crash);
-    }
+    signal(SIGQUIT, signal_handler);
+    /* These would end the process without a word when the connection that the
+     * payload was sent through goes away. */
+    signal(SIGHUP,  SIG_IGN);
+    signal(SIGPIPE, SIG_IGN);
+    const int crashes[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGSYS };
+    for (size_t i = 0; i < sizeof(crashes) / sizeof(crashes[0]); i++)
+        signal(crashes[i], on_crash);
 
     klog_printf("[AnyController] === Starting v%d.%d.%d%s (pid %d) ===\n",
                 ANYCONTROLLER_VERSION_MAJOR, ANYCONTROLLER_VERSION_MINOR,
@@ -454,7 +489,8 @@ int main(void)
 
     if (vpad_init() != 0) {
         klog_printf("[AnyController] /dev/hid open failed errno=%d\n", errno);
-        notify("AnyController: /dev/hid failed!");
+        notice_last("AnyController cannot start: /dev/hid failed");
+        unlink(PID_FILE);
         return 1;
     }
 
@@ -463,16 +499,18 @@ int main(void)
     for (int i = 0; i < MAX_CONTROLLERS; i++)
         controllers[i].fd = -1;
 
-    notify("AnyController v%d.%d.%d%s running - plug in a controller or put it in pairing mode",
-           ANYCONTROLLER_VERSION_MAJOR, ANYCONTROLLER_VERSION_MINOR,
-           ANYCONTROLLER_VERSION_PATCH, ANYCONTROLLER_VERSION_SUFFIX);
+    if (running)
+        notice("AnyController v%d.%d.%d%s running - plug in a controller or put it in pairing mode",
+               ANYCONTROLLER_VERSION_MAJOR, ANYCONTROLLER_VERSION_MINOR,
+               ANYCONTROLLER_VERSION_PATCH, ANYCONTROLLER_VERSION_SUFFIX);
 
-    const BtHooks bt_hooks = { notify, service_usb };
+    const BtHooks bt_hooks = { notice, notice_debug, service_usb };
     bt_init(&bt_hooks);
 
     while (running) {
         uint64_t frame_start = get_time_us();
 
+        notice_tick();
         if (!console_awake()) {
             usleep(100000);
             continue;
@@ -486,14 +524,19 @@ int main(void)
     }
 
     klog_printf("[AnyController] shutting down\n");
+    stop_limit = stop_asked_ms + STOP_WORK_MS;
+    if (notice_quiet())
+        say_stopped();          /* else at the end: too close to the last message, it could be dropped */
     for (int i = 0; i < MAX_CONTROLLERS; i++)
         if (controllers[i].state == CTRL_STATE_CONNECTED || vpads[i])
             drop_slot(i, "shutdown");
-    signal(SIGALRM, stop_timeout);
-    alarm(STOP_MAX_S);
     bt_shutdown();
     vpad_shutdown();
     usb_shutdown();
-    notify("AnyController stopped");
+    while (!notice_quiet() && now_ms() < stop_asked_ms + STOP_WORK_MS)
+        usleep(10000);
+    say_stopped();
+    if (recorded_pid() == getpid())
+        unlink(PID_FILE);
     return 0;
 }

@@ -21,6 +21,7 @@ SRCS = \
     src/controller.c \
     src/vpad.c \
     src/players.c \
+    src/notice.c \
     src/console_log.c \
     src/pad_convert.c \
     src/controllers/switch_pro.c \

@@ -67,14 +67,12 @@ void log_line(const char *fmt, ...)
 /* ---- on the screen (AnyController) ------------------------------------------- */
 
 #define SCREEN_LINES  32
-#define SCREEN_EVERY  1300      /* ms: more often, the PS5 drops some */
 
-static void (*g_screen)(const char *line);
+static int (*g_screen)(const char *line);
 static char g_wait[SCREEN_LINES][160], g_last[160];
 static int g_wait_head, g_wait_n;
-static long g_screen_at;
 
-void log_screen(void (*show)(const char *line)) { g_screen = show; }
+void log_screen(int (*show)(const char *line)) { g_screen = show; }
 
 void log_show(const char *fmt, ...)
 {
@@ -97,12 +95,12 @@ void log_screen_tick(void)
     static int number;
     char out[200];
 
-    if (!g_screen || !g_wait_n || now_ms() < g_screen_at) return;
-    snprintf(out, sizeof out, "[debug %d] %s", ++number, g_wait[g_wait_head]);
+    if (!g_screen || !g_wait_n) return;
+    snprintf(out, sizeof out, "[debug %d] %s", number + 1, g_wait[g_wait_head]);
+    if (!g_screen(out)) return;
+    number++;
     g_wait_head = (g_wait_head + 1) % SCREEN_LINES;
     g_wait_n--;
-    g_screen_at = now_ms() + SCREEN_EVERY;
-    g_screen(out);
 }
 
 const char *log_last_shown(void) { return g_last; }

@@ -12,7 +12,7 @@
 #define ANYCONTROLLER_VERSION_MAJOR 0
 #define ANYCONTROLLER_VERSION_MINOR 4
 #define ANYCONTROLLER_VERSION_PATCH 1
-#define ANYCONTROLLER_VERSION_SUFFIX "-beta.8"  /* "" for a final version */
+#define ANYCONTROLLER_VERSION_SUFFIX "-beta.9"  /* "" for a final version */
 
 /* 1: what happens to each controller is shown on the screen, step by step.
  * For test versions only. */

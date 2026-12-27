@@ -2182,7 +2182,7 @@ static int reads_full(host_t *h)
 
         h->cc_op = 0;
         if (!h->hci.ops->cmd(h->hci.ctx, OP_READ_BUFFER_SIZE, NULL, 0)) break;
-        while (h->cc_op != OP_READ_BUFFER_SIZE && now_ms() < deadline) pump(h, 5);
+        while (h->cc_op != OP_READ_BUFFER_SIZE && now_ms() < wait_until(deadline)) pump(h, 5);
         if (h->cc_op == OP_READ_BUFFER_SIZE) break;
     }
     h->full_reads_until = now_ms() + T_FULL_READS;
@@ -2674,8 +2674,9 @@ int hci_sync(host_t *h, unsigned op, const void *p, int plen)
 
         h->cc_op = 0;
         if (!send_cmd(h, op, p, plen)) return 0;
-        while (h->cc_op != op && now_ms() < deadline) pump(h, 20);
+        while (h->cc_op != op && now_ms() < wait_until(deadline)) pump(h, 20);
         if (h->cc_op == op) return h->cc_len > 5 && h->cc[5] == 0;
+        if (stop_limit && now_ms() >= stop_limit) return 0;
     }
     log_line("command %#06x: no reply", op);
     if (!h->diag_done && h->hci.ops->diag) {
@@ -2853,13 +2854,17 @@ void host_close(host_t *h)
     if (!h) return;
     if (!h->dead) {                     /* AnyController: pads are switched off, not just let go */
         int waiting = 0;
+        /* When nothing is going on the system reads the events, and got the
+         * pads' confirmation that they are off: this waited for it in vain. */
+        for (i = 0; i < HOST_MAX_PADS && !h->links[i].used; i++) {}
+        if (i < HOST_MAX_PADS) reads_full(h);
         for (i = 0; i < HOST_MAX_PADS; i++) {
             if (!h->links[i].used || !h->links[i].ready) continue;
             host_power_off(h, i);
             waiting |= h->links[i].off_at != 0;
         }
         deadline = now_ms() + T_POWER_OFF;
-        while (waiting && !h->dead && now_ms() < deadline) {
+        while (waiting && !h->dead && now_ms() < wait_until(deadline)) {
             pump(h, 20);
             waiting = 0;
             for (i = 0; i < HOST_MAX_PADS; i++) waiting |= h->links[i].used && h->links[i].off_at != 0;
@@ -2874,8 +2879,9 @@ void host_close(host_t *h)
     for (;;) {
         int any = 0;
         for (i = 0; i < HOST_MAX_PADS; i++) any |= h->links[i].used;
-        if (!any || now_ms() >= deadline) break;
-        pump(h, 50);
+        /* When stopping, leaves time to put the chip's settings back. */
+        if (!any || now_ms() >= deadline || (stop_limit && now_ms() >= stop_limit - T_RESTORE)) break;
+        pump(h, 20);
     }
     if (!h->dead && h->inquiring) send_cmd(h, OP_INQUIRY_CANCEL, NULL, 0);    /* leave no search running */
     if (!h->dead) restore(h);
@@ -2940,7 +2946,7 @@ int host_raw_cmd(host_t *h, unsigned op, const unsigned char *p, int plen, unsig
     log_hex("dialog: command", op, p, plen);
     h->cc_op = 0;
     if (!send_cmd(h, op, p, plen)) return 0;
-    while (h->cc_op != op && now_ms() < deadline) pump(h, 20);
+    while (h->cc_op != op && now_ms() < wait_until(deadline)) pump(h, 20);
     if (h->cc_op != op || h->cc_len < 6) {
         log_line("dialog: command %04x: no Command Complete (see the log for a Command Status)", op);
         return 0;
