@@ -262,34 +262,6 @@ static void db_load(host_t *h)
     log_line("store: %d paired pad(s)", h->ndb);
 }
 
-/* AnyController: see host.h. */
-void host_store_prune(const char *path)
-{
-    unsigned char r[8 + DB_MAX * DB_REC], keep[sizeof r];
-    size_t n = 0, k = 8, at;
-    FILE *f = fopen(path, "rb");
-
-    if (!f) return;
-    n = fread(r, 1, sizeof r, f);
-    fclose(f);
-    remove(path);
-    if (n < 8 || memcmp(r, DB_MAGIC, 8) != 0) return;
-    memcpy(keep, r, 8);
-    for (at = 8; at + DB_REC <= n; at += DB_REC) {
-        db_rec d;
-        memset(&d, 0, sizeof d);
-        d.vid = (uint16_t)le16(r + at + 23);
-        d.pid = (uint16_t)le16(r + at + 25);
-        d.le = r[at + 27];
-        if (!ns2_known(&d)) continue;
-        memcpy(keep + k, r + at, DB_REC);
-        k += DB_REC;
-    }
-    if (k == 8 || !(f = fopen(path, "wb"))) return;
-    fwrite(keep, 1, k, f);
-    fclose(f);
-}
-
 db_rec *db_put(host_t *h, const unsigned char *addr)
 {
     db_rec *d = db_find(h, addr);
@@ -559,7 +531,7 @@ static void on_signaling(host_t *h, link_t *l, const unsigned char *d, int len)
                  * a new link worked at once both times). A fresh link is made
                  * instead of waiting out the eight refusals: at most
                  * FRESH_LINK_TRIES per search, then the refusals run out as before. */
-                if (le16(c + 4) == 4 && l->pairing && ch->psm == 0x01 && ch->refused >= 3 &&
+                if (le16(c + 4) == 4 && l->pairing && ch->refused >= 3 &&
                     h->fresh_left > 0 && memcmp(h->last_call, l->addr, 6) == 0) {
                     h->fresh_left--;                    /* the search window is not stretched */
                     h->repage_at = now_ms() + T_FRESH_LINK;
@@ -832,8 +804,15 @@ static void sdp_finish(host_t *h, link_t *l, int ok)
         } else {
             log_line("pad %s: no Device ID record, treating it as generic", addr_str(l->addr));
         }
-        if (!vid && !pid && ids_from_name(l->name, &vid, &pid))
+        if (!vid && !pid && ids_from_name(l->name, &vid, &pid)) {
+            db_rec *r = db_find(h, l->addr);
             log_line("pad %s: it says it is a \"%s\": read as %04x:%04x", addr_str(l->addr), l->name, vid, pid);
+            if (r) {                    /* AnyController: its next call comes without a name */
+                r->vid = vid;
+                r->pid = pid;
+                db_save(h);
+            }
+        }
         l->vid = vid;
         l->pid = pid;
         l->ids_known = 1;
@@ -938,7 +917,17 @@ static void on_sdp(host_t *h, link_t *l, const unsigned char *d, int len)
 /* Moves an SDP query along: channel, request, retries. */
 static void sdp_step(host_t *h, link_t *l, long now)
 {
+    int calling = l->sdp.st == CH_CONNECTING;
+    uint16_t vid, pid;
+
     chan_tick(h, l, &l->sdp, now);
+    if (calling && l->sdp.st == CH_CLOSED && l->sdp_query == SDP_Q_IDS && ids_from_name(l->name, &vid, &pid)) {
+        /* AnyController: the answer went to the system. The pad has the channel
+         * open and refuses another one, but its name says what it is. */
+        l->sdp_two_step = 1;
+        sdp_finish(h, l, 0);
+        return;
+    }
     if (l->sdp.st == CH_CLOSED) {
         chan_connect(h, l, &l->sdp);
     } else if (l->sdp.st == CH_OPEN && (!l->sdp_sent || now - l->t_sdp > T_SDP_RESEND)) {
@@ -1404,6 +1393,35 @@ static int eir_has_fields(const unsigned char *eir, int n)
     return n >= 2 && eir[0] > 0 && 1 + eir[0] <= n;
 }
 
+/* AnyController: whether a pad with no pairing here is still one of ours to deal
+ * with, and not the system's: a search found it, or its address is one of
+ * Nintendo's (the PS5 pairs none of them). */
+static int not_the_systems(const host_t *h, const unsigned char *addr)
+{
+    static const unsigned char nintendo[][3] = {
+        { 0x00, 0x09, 0xBF }, { 0x00, 0x16, 0x56 }, { 0x00, 0x17, 0xAB }, { 0x00, 0x19, 0x1D },
+        { 0x00, 0x1B, 0xEA }, { 0x00, 0x1F, 0x32 }, { 0x00, 0x22, 0xD7 }, { 0x00, 0x24, 0xF3 },
+        { 0x00, 0x26, 0x59 }, { 0x04, 0x03, 0xD6 }, { 0x18, 0x2A, 0x7B }, { 0x2C, 0x10, 0xC1 },
+        { 0x34, 0xAF, 0x2C }, { 0x40, 0xD2, 0x8A }, { 0x40, 0xF4, 0x07 }, { 0x48, 0xA5, 0xE7 },
+        { 0x58, 0x2F, 0x40 }, { 0x58, 0xBD, 0xA3 }, { 0x5C, 0x52, 0x1E }, { 0x60, 0x6B, 0xFF },
+        { 0x64, 0xB5, 0xC6 }, { 0x70, 0x48, 0xF7 }, { 0x78, 0xA2, 0xA0 }, { 0x7C, 0xBB, 0x8A },
+        { 0x8C, 0x56, 0xC5 }, { 0x8C, 0xCD, 0xE8 }, { 0x94, 0x58, 0xCB }, { 0x98, 0x41, 0x5C },
+        { 0x98, 0xB6, 0xE9 }, { 0x98, 0xE8, 0xFA }, { 0xA4, 0x5C, 0x27 }, { 0xA4, 0xC0, 0xE1 },
+        { 0xA4, 0xC1, 0xE8 }, { 0xB8, 0x78, 0x26 }, { 0xB8, 0x8A, 0xEC }, { 0xB8, 0xAE, 0x6E },
+        { 0xCC, 0x9E, 0x00 }, { 0xCC, 0xFB, 0x65 }, { 0xD8, 0x6B, 0xF7 }, { 0xDC, 0x68, 0xEB },
+        { 0xDC, 0xCD, 0x18 }, { 0xE0, 0x0C, 0x7F }, { 0xE0, 0xE7, 0x51 }, { 0xE0, 0xF6, 0xB5 },
+        { 0xE8, 0x4E, 0xCE }, { 0xEC, 0xC4, 0x0D },
+    };
+    size_t i;
+    int k;
+
+    for (i = 0; i < sizeof nintendo / sizeof nintendo[0]; i++)      /* addr: lowest byte first */
+        if (addr[5] == nintendo[i][0] && addr[4] == nintendo[i][1] && addr[3] == nintendo[i][2]) return 1;
+    for (k = 0; k < HOST_MINE && k < h->n_mine; k++)
+        if (memcmp(h->mine[k], addr, 6) == 0) return 1;
+    return 0;
+}
+
 static void on_found(host_t *h, const unsigned char *rec, const unsigned char *eir, int eir_len)
 {
     uint32_t cod = (uint32_t)rec[8] | (uint32_t)rec[9] << 8 | (uint32_t)rec[10] << 16;
@@ -1451,6 +1469,7 @@ static void on_found(host_t *h, const unsigned char *rec, const unsigned char *e
         return;
     }
     if (h->defer_at && memcmp(h->defer_rec, rec, 6) == 0) h->defer_at = 0;
+    if (!not_the_systems(h, rec)) memcpy(h->mine[h->n_mine++ % HOST_MINE], rec, 6);
     log_show("found gamepad %s (class %06x) after %ld ms of search", addr_str(rec), (unsigned)cod,
              now_ms() - h->search_started);
     pair_with(h, rec);
@@ -1698,6 +1717,20 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
         if (len < 12 || ev[11] != 1) break;
         {
             db_rec *r = db_find(h, ev + 2);
+            if (!r && !link_by_addr(h, ev + 2) && not_the_systems(h, ev + 2)) {
+                /* AnyController: it was paired with this console and is not any
+                 * more. Taken for a DualSense, it got the events left to the
+                 * system for 30 s, again and again, in which it could not be
+                 * paired either. Turned down, its sync button works at once. */
+                static long said;
+                memcpy(p, ev + 2, 6);
+                p[6] = 0x0D;            /* limited resources */
+                send_cmd(h, OP_REJECT_CONNECTION, p, 7);
+                if (!said || now_ms() - said > 20000)
+                    log_show("%s is calling, but is not paired any more: hold its sync button", addr_str(ev + 2));
+                said = now_ms();
+                break;
+            }
             if (!r && !link_by_addr(h, ev + 2)) {
                 if (rescue_wanted(h, ev + 2, ev + 8)) {
                     rescue_take(h, ev + 2);
@@ -1837,6 +1870,10 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
         if (ev[2] == 0 && ev[5]) {
             l->enc_on = 1;
             l->auth_ok = 1;             /* encryption implies it */
+        } else if (ev[2] == 0x05 || ev[2] == 0x06) {    /* AnyController: the pad has another key, or none */
+            log_line("pad %s: its key does not fit any more (status %#04x)", addr_str(l->addr), ev[2]);
+            db_forget(h, l->addr);
+            link_disconnect(h, l, "encryption failed");
         }
         break;
 
@@ -1922,6 +1959,18 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
             /* There was no call to turn down: a real link holds the pad. */
             h->reject_pending = 0;
             h->repage_at = 0;
+            if (h->repage_left > 0 && not_the_systems(h, h->reject_addr) &&
+                memcmp(h->last_call, h->reject_addr, 6) == 0) {
+                /* AnyController: what is left of a call of its own. The pad is in
+                 * pairing mode, so it is on its way out: called again soon. */
+                long hold = now_ms() + T_LINKED_WAIT + T_CONN_TIMEOUT + 5000;
+                h->repage_left--;
+                h->repage_at = now_ms() + T_LINKED_WAIT;
+                if (h->pair_until < hold) h->pair_until = hold;
+                log_line("pad %s: still linked from a call of its own, calling it again soon",
+                         addr_str(h->reject_addr));
+                break;
+            }
             memcpy(h->collision_addr, h->reject_addr, 6);
             h->collision_blocked = 1;
             log_line("pad %s: no call of its own was pending; a link exists, left alone", addr_str(h->reject_addr));
@@ -1989,6 +2038,7 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
             r->type = ev[24];
             db_save(h);
         }
+        l->t_key = now_ms();
         log_line("pad %s: paired, key stored", addr_str(ev + 2));
         break;
 
@@ -2092,6 +2142,16 @@ static void link_step(host_t *h, link_t *l, long now)
             put16(p, l->handle);
             send_cmd(h, OP_AUTH_REQUESTED, p, 2);
             l->auth_sent = 1;
+            l->t_auth = now;
+        } else if (l->t_key && now - l->t_key > T_SEC_STALL) {
+            /* AnyController: any of these events can go to the system. Waiting
+             * for one cost the whole setup time, and then the link. */
+            log_line("pad %s: key agreed, end of the authentication not seen: going on", addr_str(l->addr));
+            l->auth_ok = 1;
+            l->t_auth_ok = now;
+        } else if (l->auth_sent && !l->pairing && now - l->t_auth > T_AUTH_STALL) {
+            log_line("pad %s: no word of the authentication, asking again", addr_str(l->addr));
+            l->auth_sent = 0;
         }
         return;
     }
@@ -2101,6 +2161,17 @@ static void link_step(host_t *h, link_t *l, long now)
             p[2] = 1;
             send_cmd(h, OP_SET_ENCRYPTION, p, 3);
             l->enc_sent = 1;
+            l->t_enc = now;
+        } else if (l->enc_sent && now - l->t_enc > T_SEC_STALL) {   /* AnyController: as above */
+            unsigned handle = l->handle;
+            int on;
+            put16(p, handle);
+            on = hci_sync(h, OP_READ_ENC_KEY_SIZE, p, 2);   /* refused while there is no encryption */
+            if (!l->used || !l->connected || l->handle != handle || l->enc_on) return;
+            log_line("pad %s: encryption not heard of, the chip says it is %s", addr_str(l->addr), on ? "on" : "off");
+            l->t_enc = now_ms();
+            if (on) l->enc_on = 1;
+            else l->enc_sent = 0;
         }
         return;
     }

@@ -220,6 +220,9 @@ static bool says_gone(const char *s)
         "SCE_MBUS_EVENT_DEVICE_REMOVED", "SCE_MBUS_EVENT_DEVICE_DELETED",
         "event=DEVICE_REMOVED", "event=DEVICE_DELETED", "eventType=DeviceRemoved ",
         "eventId=2 REMOVED", "Receive device disconnect event",
+        /* What the PS5 does to a controller that it turns off, such as one whose
+         * user picker was left. It has no other effect on a virtual one. */
+        "sceMbusDisconnectDevice(",
     };
 
     for (size_t i = 0; i < sizeof(events) / sizeof(events[0]); i++)

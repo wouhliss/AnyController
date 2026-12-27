@@ -830,9 +830,6 @@ void bt_init(const BtHooks *h)
         log_screen(show_line);
         console_log_copy(PS5_LOG_PATH);
     }
-    /* Pairings last for one run, as in AnyPad PS5: keys left over from an
-     * earlier run are what its author found pads failing to reconnect on. */
-    host_store_prune(DB_PATH);
     disabled = access(OFF_FLAG, F_OK) == 0;
     if (disabled)
         log_line("%s exists: Bluetooth is not used", OFF_FLAG);
@@ -882,7 +879,6 @@ void bt_shutdown(void)
 {
     log_screen(NULL);
     close_chip();
-    host_store_prune(DB_PATH);
     console_log_copy(NULL);
     log_line("stopped");
     log_close();

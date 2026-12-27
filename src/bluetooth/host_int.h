@@ -35,6 +35,7 @@
 #define OP_READ_BUFFER_SIZE     0x1005
 #define OP_READ_BD_ADDR         0x1009
 #define OP_READ_RSSI            0x1405
+#define OP_READ_ENC_KEY_SIZE    0x1408
 #define OP_READ_SCAN_ENABLE     0x0C19
 #define OP_READ_SSP_MODE        0x0C55
 
@@ -73,10 +74,14 @@
 #define T_SELF_CHANNELS 1200    /* ... and open its own HID channels */
 #define T_INTR_AFTER     500    /* interrupt channel after control */
 #define T_CONN_TIMEOUT 20000    /* paging a pad */
-#define T_SETUP_TIMEOUT 30000   /* connection to ready */
+#define T_SETUP_TIMEOUT 15000   /* connection to ready */
 #define T_YIELD         30000   /* events left to the system after a call that is not ours: longer than a
                                    * DualSense's ~22 s between attempts, so its next one reaches the system */
 #define T_CHAN_CONNECT  2500
+#define T_SEC_STALL      800    /* AnyController: a step of the encryption not heard of by then is asked about */
+#define T_AUTH_STALL    3000    /* ... and an authentication started again */
+#define T_LINKED_WAIT   2500    /* ... and a pad that the chip says is linked already called again */
+#define HOST_MINE          8
 #define T_CFG_RESEND    1200
 #define CFG_TRIES          6
 #define T_CFG_TIMEOUT   4000    /* the pad's own request may have been lost */
@@ -249,6 +254,7 @@ typedef struct {
     int ssp_stage;                  /* pairing steps we answered: 1 key refused, 2 capabilities given, 3 confirmed */
     long t_ssp;                     /* when the last one was answered */
     long t_auth_ok, t_secure;
+    long t_key, t_auth, t_enc;      /* AnyController: key agreed, authentication and encryption asked for */
 
     int ids_known;
     uint16_t vid, pid;
@@ -311,6 +317,8 @@ struct host {
     unsigned char collision_addr[6];
     int collision_blocked;          /* retry only on an explicit new search */
     unsigned bad_inquiry;           /* malformed discovery events rejected */
+    unsigned char mine[HOST_MINE][6];   /* AnyController: pads found by a search, so not the system's */
+    int n_mine;
     db_rec db[DB_MAX];
     int ndb;
 
