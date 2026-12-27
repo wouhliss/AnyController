@@ -2858,6 +2858,7 @@ void host_close(host_t *h)
          * pads' confirmation that they are off: this waited for it in vain. */
         for (i = 0; i < HOST_MAX_PADS && !h->links[i].used; i++) {}
         if (i < HOST_MAX_PADS) reads_full(h);
+        le_shutdown(h);         /* before the links are let go: it cancels a call in progress */
         for (i = 0; i < HOST_MAX_PADS; i++) {
             if (!h->links[i].used || !h->links[i].ready) continue;
             host_power_off(h, i);

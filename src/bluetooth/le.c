@@ -161,6 +161,80 @@ static db_rec *known_pad(host_t *h, uint8_t type, const uint8_t *a)
     return NULL;
 }
 
+/* ---- connections made without us knowing (AnyController) -----------------------
+ *
+ * The system reads the chip's events too, and each goes to whoever asked first.
+ * When it gets our Connection Complete, the pad is connected but was taken for
+ * one that did not answer: nothing was ever sent to it, and it blinked on for as
+ * long as the chip kept the link. */
+
+static link_t *le_calling(host_t *h)
+{
+    int i;
+
+    for (i = 0; i < HOST_MAX_PADS; i++)
+        if (h->links[i].used && h->links[i].le && !h->links[i].connected && !h->links[i].le_s.retry_at)
+            return &h->links[i];
+    return NULL;
+}
+
+static int le_handle_known(const host_t *h, unsigned handle)
+{
+    int i;
+
+    for (i = 0; i < HOST_MAX_PADS; i++)
+        if (h->links[i].used && h->links[i].connected && h->links[i].handle == handle) return 1;
+    return 0;
+}
+
+static void le_opened(host_t *h, link_t *l, unsigned handle)
+{
+    l->le_s.create_out = 0;
+    l->le_s.retry_at = 0;
+    l->connected = 1;
+    l->handle = handle;
+    l->t_conn = now_ms();
+    if (handle >= LE_HANDLE_FIRST && handle < LE_HANDLE_FIRST + LE_HANDLES)
+        h->le_foreign &= ~(1u << (handle - LE_HANDLE_FIRST));
+    log_show("%s: connected, starting it", pad_label(l));
+    if (l->le_s.ns2) {              /* its reports in one packet, if it can */
+        uint8_t p[6];
+        put16(p, l->handle);
+        put16(p + 2, 251);
+        put16(p + 4, 2120);
+        send_cmd(h, OP_LE_SET_DATA_LENGTH, p, 6);
+    }
+}
+
+/* Whether the chip has an LE link with this handle: it refuses the question
+ * otherwise. */
+static int le_handle_open(host_t *h, unsigned handle)
+{
+    uint8_t p[2];
+
+    put16(p, handle);
+    return hci_sync(h, OP_LE_READ_CHANNEL_MAP, p, 2) && h->cc_len >= 8 &&
+           (le16(h->cc + 6) & 0x0FFF) == handle;
+}
+
+/* Looks for the link of the pad being called among those the chip has. Only one
+ * pad is called at a time, so a new link is its. Not from an event handler. */
+static void le_find_lost(host_t *h)
+{
+    unsigned n;
+
+    for (n = 0; n < LE_HANDLES && !h->dead; n++) {
+        link_t *l;
+        if ((h->le_foreign & (1u << n)) || le_handle_known(h, LE_HANDLE_FIRST + n)) continue;
+        if (!le_handle_open(h, LE_HANDLE_FIRST + n)) continue;
+        l = le_calling(h);          /* asking takes time: it may have come by itself */
+        if (!l || le_handle_known(h, LE_HANDLE_FIRST + n)) return;
+        log_line("le: link %#05x is open, the event that says so went to the system", LE_HANDLE_FIRST + n);
+        le_opened(h, l, LE_HANDLE_FIRST + n);
+        return;
+    }
+}
+
 /* ---- setup -------------------------------------------------------------------- */
 
 void le_setup(host_t *h)
@@ -187,6 +261,12 @@ void le_setup(host_t *h)
     }
     hci_sync(h, OP_LE_SET_SCAN_PARAMS, scan, 7);
     h->le_scan_pace = 1;
+    h->le_foreign = 0;
+    for (unsigned n = 0; n < LE_HANDLES; n++)
+        if (le_handle_open(h, LE_HANDLE_FIRST + n)) {
+            log_line("le: link %#05x is not ours, left alone", LE_HANDLE_FIRST + n);
+            h->le_foreign |= 1u << n;
+        }
     /* Answered by an LE event; without it, pairing falls back to legacy. */
     send_cmd(h, OP_LE_READ_LOCAL_P256, NULL, 0);
 }
@@ -202,10 +282,11 @@ void le_shutdown(host_t *h)
         hci_sync(h, OP_LE_SET_SCAN_ENABLE, off, 2);
         h->le_scanning = 0;
     }
-    /* An attempt of ours left pending would refuse the next run's (0x0c). */
+    /* An attempt of ours left pending would refuse the next run's (0x0c). One
+     * that got through unseen would leave the pad connected to nobody. */
+    if (h->le_ok && le_calling(h)) le_find_lost(h);
     for (i = 0; i < HOST_MAX_PADS; i++)
-        if (h->links[i].used && h->links[i].le && !h->links[i].connected &&
-            (h->links[i].le_s.create_out || h->links[i].le_s.retry_at)) {
+        if (h->links[i].used && h->links[i].le && !h->links[i].connected) {
             hci_sync(h, OP_LE_CREATE_CONN_CANCEL, NULL, 0);
             break;
         }
@@ -532,22 +613,10 @@ void le_on_meta(host_t *h, const unsigned char *ev, int len)
             link_free(h, l);
             break;
         }
-        l->le_s.create_out = 0;
-        l->le_s.retry_at = 0;
-        l->connected = 1;
-        l->handle = le16(ev + 2) & 0x0FFF;
-        l->t_conn = now_ms();
-        log_show("%s: connected, starting it", pad_label(l));
+        le_opened(h, l, le16(ev + 2) & 0x0FFF);
         i = ev[0] == 0x0A ? 24 : 12;    /* AnyController */
         if (len >= i + 6) log_line("le: link %#05x: interval %u x 1.25 ms, latency %u, timeout %u x 10 ms", l->handle,
                                    le16(ev + i), le16(ev + i + 2), le16(ev + i + 4));
-        if (l->le_s.ns2) {          /* AnyController: its reports in one packet, if it can */
-            uint8_t p[6];
-            put16(p, l->handle);
-            put16(p + 2, 251);
-            put16(p + 4, 2120);
-            send_cmd(h, OP_LE_SET_DATA_LENGTH, p, 6);
-        }
         break;
 
     case 0x02:  /* Advertising Report: one report per event, in practice */
@@ -557,6 +626,12 @@ void le_on_meta(host_t *h, const unsigned char *ev, int len)
     case 0x07:  /* Data Length Change */
         if (len >= 11) log_line("le: link %#05x sends packets of up to %u bytes and receives up to %u",
                                 le16(ev + 1) & 0x0FFF, le16(ev + 3), le16(ev + 7));
+        /* AnyController: a new link sends this right after Connection Complete.
+         * Coming alone, that one was lost. */
+        if (len >= 11 && !le_handle_known(h, le16(ev + 1) & 0x0FFF) && (l = le_calling(h)) != NULL) {
+            log_line("le: link %#05x is open, the event that says so went to the system", le16(ev + 1) & 0x0FFF);
+            le_opened(h, l, le16(ev + 1) & 0x0FFF);
+        }
         break;
 
     case 0x08:  /* Read Local P-256 Public Key Complete */
@@ -1350,6 +1425,11 @@ void le_step(host_t *h, link_t *l, long now)
         if (e->retry_at) {
             if (now >= e->retry_at) le_create(h, l);
             return;
+        }
+        if (now - l->t_create > T_LE_LOST && now - e->t_lost > T_LE_LOST_MORE) {
+            e->t_lost = now;
+            le_find_lost(h);
+            if (!l->used || l->connected) return;
         }
         if (now - l->t_create > T_LE_CONNECT) {
             send_cmd(h, OP_LE_CREATE_CONN_CANCEL, NULL, 0);

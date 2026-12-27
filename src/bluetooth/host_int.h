@@ -114,6 +114,11 @@
 #define T_AWAY_CLASSIC 600000   /* a paired pad switched off is waited for this long (it can still be paired anew) */
 #define T_AWAY_LE       60000   /* ... an LE one: waiting means scanning, which costs the other pads air time */
 #define T_LE_OFF         5000   /* an LE pad switched off is not taken back for this long, */
+#define T_LE_LOST        600    /* AnyController: a call not answered by then may have been, unseen */
+#define T_LE_LOST_MORE  1500    /* ... asked again this often */
+#define LE_HANDLE_FIRST 0x200   /* the PS5's chip numbers its LE links from here */
+#define LE_HANDLES         8
+#define OP_LE_READ_CHANNEL_MAP 0x2015
 #define T_LE_OFF_MORE    3000   /* ... nor until it has been quiet for this long */
 #define T_LE_OFF_MAX    15000   /* ... but for this long at most: its owner may be pressing its buttons */
 #define T_LE_OFF_DONE    1500   /* the same for one that did switch off: a button brings it back at once */
@@ -198,6 +203,7 @@ typedef struct {
     int suspend_off;                /* HID Control Point: Exit Suspend written */
     int create_out;                 /* our LE Create Connection awaits its status */
     int refused;                    /* times it was refused as busy (0x0c) */
+    long t_lost;                    /* AnyController: when it was looked for among the open links */
     long retry_at;                  /* when to ask again after a cancel, 0 if not */
     long t_smp, t_enc;
 
@@ -330,6 +336,7 @@ struct host {
     long le_rest_until;
     int le_irk_ok;
     int le_scanning, le_scan_want;
+    unsigned le_foreign;        /* AnyController: LE links that were there before us, by bit */
     int le_scan_pace;           /* AnyController: 1 all the time, 2 a tenth of it */
     long t_scan;
     link_t *dhkey_owner;            /* the link a DHKey is being made for */
