@@ -453,25 +453,14 @@ static void on_idle(void *ud)
         hooks.idle();
 }
 
-/* A DualSense called and AnyController took the call. If the PS5 does not have it
- * soon, it has given up. */
-#define CALL_AGAIN_MS  2500
-static long called_ms;
-
-static void ask_to_call_again(long now)
-{
-    if (!called_ms || now - called_ms < CALL_AGAIN_MS)
-        return;
-    called_ms = 0;
-    hooks.notify("Press the PS button on the DualSense once more: the PS5 is ready for it now");
-}
-
 static void on_system(void *ud, host_system_news what)
 {
     (void)ud;
     switch (what) {
     case SYSTEM_CALL_LEFT:
-        called_ms = now_ms();       /* nothing to say if it connects at once */
+        break;                      /* nothing to say if it connects at once */
+    case SYSTEM_CALL_AGAIN:
+        hooks.notify("Press the PS button on the DualSense once more: the PS5 is ready for it now");
         break;
     case SYSTEM_LINK:
         hooks.notify("A DualSense is connecting: other Bluetooth controllers pause for up to 20 seconds");
@@ -571,7 +560,6 @@ static void read_console_log(long now)
         } else if (was_ours(news.device)) {
             continue;
         } else if (news.event == CONSOLE_ADDED) {
-            called_ms = 0;
             host_system_has_pad(host);
         } else if (news.event == CONSOLE_LEAVING) {
             host_system_leaves_pad(host);
@@ -892,7 +880,6 @@ bool bt_poll(int wait_ms)
     search(now_ms());
     host_poll(host, wait_ms);
     read_console_log(now_ms());
-    ask_to_call_again(now_ms());
     follow_removed_pads(now_ms());
     show_players(now_ms());
 

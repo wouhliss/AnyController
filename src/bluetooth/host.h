@@ -25,6 +25,7 @@ typedef struct host host_t;
 
 typedef enum {
     SYSTEM_CALL_LEFT,           /* a controller called the system: left to it */
+    SYSTEM_CALL_AGAIN,          /* the system does not have it: its PS button has to be pressed again */
     SYSTEM_LINK,                /* one connects to it: our pads pause meanwhile */
     SYSTEM_LEAVING,             /* it disconnects one */
     SYSTEM_PAIRING,             /* the PS5 is searching: nothing is searched for here */

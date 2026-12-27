@@ -1480,6 +1480,101 @@ static void page_scan_activity(host_t *h, int ours)
     if (ask(h, OP_WRITE_PAGE_SCAN_ACT, p, 4)) h->ps_ours = ours;
 }
 
+/* ---- one press ----
+ *
+ * A DualSense that calls while DOOR_OURS is open is the PS5's, but only we know
+ * of its call. Turned down, it stays silent until its PS button is pressed again.
+ * There are two ways to spare its owner that:
+ *   WAY_HAND   we stop reading and then accept the call for the PS5: all that
+ *              follows, "connection complete" first, is read by the PS5's driver;
+ *   WAY_LAPSE  it is not answered at all, and the chip lets it lapse after
+ *              T_LAPSE: a DualSense not answered calls again by itself.
+ * Which of them works is up to the PS5's driver and the DualSense, so they are
+ * tried in turn, and what worked is remembered. If neither does, the call is
+ * turned down and the button has to be pressed once more. */
+
+static const char *const k_ways[WAYS] = { "handed to the PS5", "left to lapse", "turned down" };
+
+static int next_way(const host_t *h)
+{
+    int w, best = WAY_TURN_DOWN;
+
+    for (w = 0; w < WAY_TURN_DOWN; w++) {
+        if (w == WAY_LAPSE && !h->accept_timeout) continue;
+        if (h->way_fails[w] >= (h->way_worked[w] ? 4 : 2)) continue;
+        if (h->way_worked[w]) return w;
+        if (best == WAY_TURN_DOWN || h->way_fails[w] < h->way_fails[best]) best = w;
+    }
+    return best;
+}
+
+static void ways_load(host_t *h)
+{
+    FILE *f = fopen(h->way_path, "r");
+    int v[4];
+
+    if (!f) return;
+    if (fscanf(f, "1 %d %d %d %d", &v[0], &v[1], &v[2], &v[3]) == 4) {
+        h->way_fails[WAY_HAND] = v[0];
+        h->way_worked[WAY_HAND] = v[1];
+        h->way_fails[WAY_LAPSE] = v[2];
+        h->way_worked[WAY_LAPSE] = v[3];
+    }
+    fclose(f);
+}
+
+static void way_result(host_t *h, int worked)
+{
+    FILE *f;
+    int w = h->way;
+
+    h->call_until = 0;
+    log_line("%s: %s, %s", addr_str(h->call_addr), k_ways[w], worked ? "and the PS5 has it: one press was enough" : "but the PS5 does not have it");
+    if (w == WAY_TURN_DOWN) return;
+    if (worked) h->way_worked[w] = 1;
+    h->way_fails[w] = worked ? 0 : h->way_fails[w] + 1;
+    if (!(f = fopen(h->way_path, "w"))) return;
+    fprintf(f, "1 %d %d %d %d\n", h->way_fails[WAY_HAND], h->way_worked[WAY_HAND], h->way_fails[WAY_LAPSE], h->way_worked[WAY_LAPSE]);
+    fclose(f);
+}
+
+/* The chip's Classic links that are not ours, by bit. */
+static unsigned system_links(host_t *h)
+{
+    unsigned char p[2];
+    unsigned links = 0;
+    int i;
+
+    h->asked = NULL;                    /* its answer would be taken for one of these */
+    for (i = 0; i < SYS_HANDLES && !h->dead; i++) {
+        put16(p, SYS_HANDLE_FIRST + (unsigned)i);
+        if (!link_by_handle(h, SYS_HANDLE_FIRST + (unsigned)i) && ask(h, OP_READ_RSSI, p, 2)) links |= 1u << i;
+    }
+    return links;
+}
+
+/* Leaves every event to the system from here on. Returns 0 if a read of ours
+ * is still waiting: the next event would come here. */
+static int read_nothing(host_t *h)
+{
+    long end;
+
+    reads_for(h, 0);
+    for (end = now_ms() + 120; !h->dead && now_ms() < end && h->hci.ops->event_pending &&
+         h->hci.ops->event_pending(h->hci.ctx) > 0;) pump(h, 2);
+    h->full_reads_until = now_ms();
+    return !h->hci.ops->event_pending || h->hci.ops->event_pending(h->hci.ctx) == 0;
+}
+
+static void accept_timeout(host_t *h, int brief)
+{
+    unsigned char p[2];
+
+    if (!h->accept_timeout || h->accept_short == brief) return;
+    put16(p, brief ? T_LAPSE * 8 / 5 : h->accept_timeout);      /* in 0.625 ms */
+    if (ask(h, OP_WRITE_ACCEPT_TIMEOUT, p, 2)) h->accept_short = brief;
+}
+
 /* To be called from host_poll() only: it waits for replies. */
 static void door(host_t *h, int to)
 {
@@ -1496,17 +1591,15 @@ static void door(host_t *h, int to)
         ask(h, OP_WRITE_SCAN_ENABLE, &off, 1);
     } else if (to == DOOR_OURS) {
         page_scan_activity(h, 1);
+        accept_timeout(h, next_way(h) == WAY_LAPSE);
         ask(h, OP_WRITE_SCAN_ENABLE, &on, 1);
     } else {
         /* Someone may be calling already, so first nothing is read any more, and
          * then the door is opened. Twice: the chip drops a command that comes
          * while it works on another. */
-        long end;
         page_scan_activity(h, 0);
-        reads_for(h, 0);
-        for (end = now_ms() + 120; !h->dead && now_ms() < end && h->hci.ops->event_pending &&
-             h->hci.ops->event_pending(h->hci.ctx) > 0;) pump(h, 2);
-        h->full_reads_until = now_ms();
+        accept_timeout(h, 0);
+        read_nothing(h);
         h->hci.ops->cmd(h->hci.ctx, OP_WRITE_SCAN_ENABLE, &on, 1);
         pump(h, 6);
         h->hci.ops->cmd(h->hci.ctx, OP_WRITE_SCAN_ENABLE, &on, 1);
@@ -1527,6 +1620,75 @@ void host_emergency(void)
 }
 
 static void hold_data(host_t *h, long until);
+static void finish_data(host_t *h, int ms);
+
+/* The call that came here goes to the PS5: see "one press". */
+static void pass_the_call_on(host_t *h)
+{
+    unsigned char p[7], off = (unsigned char)(h->scan_orig & ~0x02);
+    long end;
+
+    memcpy(p, h->call_addr, 6);
+    p[6] = 0x00;                        /* become central, as a host does */
+    if (h->way == WAY_HAND) {
+        finish_data(h, 120);            /* its first packet comes soon after it is linked */
+        h->call_links = system_links(h);
+        page_scan_activity(h, 0);
+        if (h->call_held && read_nothing(h)) {
+            h->hci.ops->cmd(h->hci.ctx, OP_ACCEPT_CONNECTION, p, 7);
+            pump(h, 10);
+        } else {
+            h->way = WAY_TURN_DOWN;
+        }
+    } else {
+        /* It could call again before the door is the system's. */
+        ask(h, OP_WRITE_SCAN_ENABLE, &off, 1);
+        for (end = now_ms() + 4 * T_LAPSE; h->way == WAY_LAPSE && h->call_held && !h->dead && now_ms() < end;) {
+            h->full_reads_until = end;
+            pump(h, 5);
+        }
+        if (h->way == WAY_LAPSE && h->call_held) h->way = WAY_TURN_DOWN;
+    }
+    if (h->way == WAY_TURN_DOWN && h->call_held && reads_full(h)) {
+        p[6] = 0x0D;                    /* limited resources: for now, that is */
+        send_cmd(h, OP_REJECT_CONNECTION, p, 7);
+    }
+    h->call_held = 0;
+    h->call_until = now_ms() + (h->way == WAY_TURN_DOWN ? T_TOLD_AGAIN : T_HANDED);
+    log_show("%s calls the PS5: %s", addr_str(h->call_addr), k_ways[h->way]);
+}
+
+/* The PS5 does not have the DualSense that called. */
+static void call_failed(host_t *h, long now)
+{
+    unsigned char p[3];
+    unsigned links;
+    long left = h->yield_until - now;
+    int i;
+
+    way_result(h, 0);
+    if (h->way == WAY_HAND) {           /* its link would keep it from calling again */
+        h->yield_until = 0;
+        h->hci.ops->yield(h->hci.ctx, 0);
+        links = system_links(h);
+        log_line("links of the PS5: %#x before the call, %#x now", h->call_links, links);
+        for (i = 0; i < SYS_HANDLES; i++) {
+            if (!(links & ~h->call_links & 1u << i)) continue;
+            put16(p, SYS_HANDLE_FIRST + (unsigned)i);
+            p[2] = 0x13;
+            send_cmd(h, OP_DISCONNECT, p, 3);
+            h->own_gone_at[h->own_gone_next & 3] = now;
+            h->own_gone[h->own_gone_next++ & 3] = SYS_HANDLE_FIRST + (unsigned)i + 1;
+            pump(h, 20);
+        }
+        read_nothing(h);
+        if (left < T_YIELD / 3) left = T_YIELD / 3;
+        if (h->acl_hold_until > now) hold_data(h, now + left);
+        h->yield_until = now_ms() + left;
+        h->hci.ops->yield(h->hci.ctx, (int)left);
+    }
+    if (h->ev.on_system) h->ev.on_system(h->ev.ud, SYSTEM_CALL_AGAIN);
+}
 
 static void go_aside(host_t *h)
 {
@@ -1543,6 +1705,7 @@ static void go_aside(host_t *h)
     h->pair_until = h->search_at = h->repage_at = h->defer_at = 0;
     h->le_listen = 0;
     h->listen_at = h->share_at = 0;
+    if (h->call_held) pass_the_call_on(h);
     if (h->door != DOOR_SYSTEM && h->aside_why != SYSTEM_LEAVING) door(h, DOOR_SYSTEM);
     now = now_ms();
     h->full_reads_until = now;
@@ -1663,6 +1826,7 @@ void host_system_has_pad(host_t *h)
     long until = now_ms() + T_ACL_ADDED;
 
     log_show("the PS5 has a new controller");
+    if (h->call_until) way_result(h, 1);
     if (h->acl_hold_until > until) h->acl_hold_until = until;
     /* Its link is up: ours may be looked for again soon. */
     if (h->yield_until > now_ms() + T_ASIDE_DONE) {
@@ -1851,13 +2015,15 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
                     log_line("incoming connection from %s (class %02x%02x%02x): not ours, left to the system",
                              addr_str(ev + 2), ev[10], ev[9], ev[8]);
                 }
-                /* Turned down, it knows at once; unanswered, it would wait for
-                 * some 20 s. Its next call is for the system. */
+                if (h->call_held) break;        /* one at a time: it goes on calling */
+                memcpy(h->call_addr, ev + 2, 6);
+                h->way = next_way(h);
+                h->call_held = 1;
+                if (stand_aside(h, T_YIELD, SYSTEM_CALL_LEFT)) break;
+                h->call_held = 0;               /* a pad of ours is being linked */
                 memcpy(p, ev + 2, 6);
-                p[6] = 0x0D;                /* limited resources: for now, that is */
+                p[6] = 0x0D;                    /* limited resources: for now, that is */
                 send_cmd(h, OP_REJECT_CONNECTION, p, 7);
-                if (stand_aside(h, T_YIELD, SYSTEM_CALL_LEFT))
-                    log_show("%s calls the PS5, not us: told to call again", addr_str(ev + 2));
                 break;
             }
             if (!r || r->le) break;                                 /* not ours */
@@ -1900,6 +2066,10 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
             stand_aside(h, T_YIELD, SYSTEM_CALL_LEFT);
             log_show("%s: its link to the PS5 came here, ended", addr_str(ev + 5));
             break;
+        }
+        if (len >= 13 && h->call_held && memcmp(h->call_addr, ev + 5, 6) == 0) {
+            h->call_held = 0;           /* it lapsed, or the DualSense gave up */
+            log_line("the call of %s is over (status %#04x)", addr_str(ev + 5), ev[2]);
         }
         if (len < 13 || !(l = link_by_addr(h, ev + 5)) || l->connected) break;
         if (ev[2] != 0) {
@@ -2515,6 +2685,10 @@ void host_poll(host_t *h, int timeout_ms)
         go_aside(h);
         return;
     }
+    if (h->call_until && now >= h->call_until) {
+        call_failed(h, now);
+        return;
+    }
     for (i = 0; i < HOST_MAX_PADS; i++)
         busy |= h->links[i].used && (!h->links[i].ready || h->links[i].disconnecting || h->links[i].off_at);
     if (busy && h->door == DOOR_OURS) {         /* one at a time */
@@ -2647,6 +2821,9 @@ static int setup(host_t *h)
         h->ps_type_orig = h->cc[6];
         if (!hci_sync(h, OP_WRITE_PAGE_SCAN_TYPE, one, 1)) h->ps_type_orig = -1;
     }
+    if (hci_sync(h, OP_READ_ACCEPT_TIMEOUT, NULL, 0) && h->cc_len >= 8) h->accept_timeout = le16(h->cc + 6);
+    if (h->accept_timeout && h->accept_timeout < 0x0640) h->accept_timeout = 0x1FA0;   /* left so by a run cut off */
+    log_line("radio: a call not answered lapses after %u ms; calls for the PS5 are %s", h->accept_timeout * 5 / 8, k_ways[next_way(h)]);
     h->door = DOOR_SYSTEM;
     h->ps_ours = 0;
 
@@ -2685,8 +2862,14 @@ host_t *host_open(hci_t hci, const char *db_path, const host_events *ev)
         int dir = slash ? (int)(slash - db_path) : 1;
         snprintf(h->ban_path, sizeof h->ban_path, "%.*s/ban.txt", dir, slash ? db_path : ".");
     }
+    {
+        const char *slash = strrchr(db_path, '/');
+        int dir = slash ? (int)(slash - db_path) : 1;
+        snprintf(h->way_path, sizeof h->way_path, "%.*s/onepress.txt", dir, slash ? db_path : ".");
+    }
     db_load(h);
     ban_load(h);
+    ways_load(h);
     if (h->ndb) h->away_since = now_ms();       /* AnyController: they may call at any moment */
     h->last_rx = h->opened_at = now_ms();
     if (!setup(h)) {

@@ -103,10 +103,10 @@ Joy-Con 2 and the Switch 2 Pro Controller connect over Bluetooth only; a cable j
 A DualSense is paired and connected as usual, by cable or from the PS5's settings, also while AnyController runs. Both use the same Bluetooth chip, so:
 
 - **Usually it connects by itself**, within 7 seconds or so.
-- **If Bluetooth controllers are connected through AnyController**, or a Switch Pro Controller was just switched off, press the DualSense's PS button once more when a message asks for it. AnyController takes the first call, so that it can pause the other controllers for the second one: a few seconds, 20 at most.
+- **If Bluetooth controllers are connected through AnyController**, or a Switch Pro Controller was just switched off, AnyController hears the DualSense first and passes its call on to the PS5. The other controllers pause meanwhile: a few seconds, 20 at most. There are two ways to pass a call on, and it isn't known yet which of them a console accepts, so AnyController tries both and remembers what worked in `/data/anycontroller/onepress.txt`. **Press the PS button again only if a message asks for it.**
 - Up to version 0.5.1-beta.3, AnyController could leave the PS5 unable to hear any DualSense that connected later, even by cable and even after it was stopped. If that happened, turn the console off completely (not rest mode) and on again.
 
-A DualSense was seen connecting while version 0.5.1-beta.4 ran, with no other Bluetooth controller connected. **The rest has not been confirmed on a console yet.**
+With version 0.5.1-beta.5, a DualSense connected in 5 to 8 seconds, also next to a Switch Pro Controller, but its PS button had to be pressed twice. **Passing the call on has not been confirmed on a console yet.**
 
 If you'd rather have AnyController handle a DualSense, hold Create + PS until it blinks fast. It then works like any other controller here, without rumble, adaptive triggers, motion and touch gestures. Pair it by cable to give it back to the PS5.
 

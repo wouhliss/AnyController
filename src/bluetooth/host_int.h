@@ -17,6 +17,8 @@
 #define OP_DISCONNECT           0x0406
 #define OP_ACCEPT_CONNECTION    0x0409
 #define OP_REJECT_CONNECTION    0x040A
+#define OP_READ_ACCEPT_TIMEOUT  0x0C15
+#define OP_WRITE_ACCEPT_TIMEOUT 0x0C16
 #define OP_READ_PAGE_SCAN_TYPE  0x0C46
 #define OP_WRITE_PAGE_SCAN_TYPE 0x0C47
 #define OP_LINK_KEY_REPLY       0x040B
@@ -77,6 +79,11 @@
 #define T_YIELD         45000   /* events left to the system after a call that is not ours: longer than two
                                  * of a DualSense's attempts, some 20 s apart, so its next one reaches the system */
 #define T_LEAVING        5000   /* ... and while the PS5 disconnects one of its controllers */
+#define T_HANDED         4000   /* a call handed to the PS5 (see "one press" in host.c) has worked by then */
+#define T_TOLD_AGAIN     2500   /* ... and a DualSense turned down does not call again by itself after that */
+#define T_LAPSE           100   /* a call left to lapse does so after this long */
+#define SYS_HANDLE_FIRST 0x32   /* the chip numbers its Classic links from here, */
+#define SYS_HANDLES        12   /* and this many are looked at */
 #define T_ASIDE_DONE     3000   /* standing aside ends this long after the PS5 has the controller */
 #define T_ASIDE_PLAYING 20000   /* ... or after this long, if pads of ours are connected: they pause */
 /* Who may call (see "the door" in host.c). */
@@ -398,6 +405,16 @@ struct host {
     int aside_due;              /* host_poll() is to stand aside, for aside_ms */
     long aside_ms;
     host_system_news aside_why;
+    /* One press: how a call for the PS5 that came here gets to it. */
+    enum { WAY_HAND, WAY_LAPSE, WAY_TURN_DOWN, WAYS } way;     /* for the call in hand */
+    char way_path[256];
+    int way_fails[WAYS], way_worked[WAYS];
+    unsigned char call_addr[6];
+    int call_held;              /* it is still unanswered */
+    long call_until;            /* the PS5 has it by then, or it has not worked; 0: no call */
+    unsigned call_links;        /* links there were before it, by bit */
+    unsigned accept_timeout;    /* of the chip, as found; 0: not known */
+    int accept_short;           /* it is T_LAPSE now */
     int reads_now;           /* event reads the transport keeps now */
     long full_reads_until;   /* a command was sent: all reads until its reply can come */
     int turned_down;         /* calls of the pad itself turned down in this search */
