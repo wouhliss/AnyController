@@ -61,6 +61,9 @@ const pad_profile *profile_find(uint16_t vid, uint16_t pid);
  * the profile knows none (most pads switch off when their link ends). */
 int profile_power_off(const pad_profile *prof, void *ctx, uint8_t *buf, int max);
 
+/* AnyController: a Switch 2 report is read from its first this many bytes on. */
+#define NS2_CONTROLS 16
+
 /* AnyController: stick calibration read from a Switch 2 controller (centre,
  * range up, range down, each two 12-bit values). One made by the user wins
  * over the factory's. */

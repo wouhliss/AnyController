@@ -30,6 +30,7 @@
 #define OP_LE_SET_SCAN_PARAMS    0x200B
 #define OP_LE_SET_SCAN_ENABLE    0x200C
 #define OP_LE_CREATE_CONN        0x200D
+#define OP_LE_SET_DATA_LENGTH   0x2022      /* AnyController */
 #define OP_LE_CREATE_CONN_CANCEL 0x200E
 #define OP_LE_CONN_UPDATE        0x2013
 #define OP_LE_START_ENCRYPTION   0x2019
@@ -350,7 +351,7 @@ void le_on_create_status(host_t *h, int status)
         h->le_rest_until = now_ms() + T_LE_REST;
         log_line("le pad %s: still refused; left alone for %d s", addr_str(l->addr), T_LE_REST / 1000);
     }
-    log_line("pad %s: connection refused (status %#04x)", addr_str(l->addr), status);
+    log_show("%s: connection refused by the chip (status %#04x)", pad_label(l), status);
     link_free(h, l);
 }
 
@@ -415,11 +416,21 @@ static void on_advert(host_t *h, const uint8_t *r, int n)
     ns2 = ns2_advert(h, data, dlen, &ns2_pid, &ns2_sync);
     if (ns2) {
         link_t *l;
-        if (ns2 == 1 || (ns2_sync && now_ms() >= h->pair_until)) return;
+        if (ns2 == 1) {
+            static long said;
+            if (!said || now_ms() - said > 30000)
+                log_show("Switch 2 controller %04x is calling another console: hold its sync button", ns2_pid);
+            said = now_ms();
+            return;
+        }
+        if (ns2_sync && now_ms() >= h->pair_until) return;
         log_line("found Switch 2 controller %s (057e:%04x)%s", addr_str(addr), ns2_pid,
                  ns2_sync ? ", in pairing mode" : ", paired with this console");
         le_connect(h, type, addr, NULL);
-        if ((l = link_by_addr(h, addr)) != NULL) ns2_begin(l, ns2_pid, ns2_sync);
+        if ((l = link_by_addr(h, addr)) != NULL) {
+            ns2_begin(l, ns2_pid, ns2_sync);
+            log_show("%s: found (%s)", pad_label(l), ns2_sync ? "sync mode" : "calling this PS5");
+        }
         return;
     }
 
@@ -482,7 +493,7 @@ void le_on_meta(host_t *h, const unsigned char *ev, int len)
         if (!l || !l->le || l->connected) break;
         if (ev[1] == 0x02 && l->le_s.retry_at) break;  /* the attempt we cancelled ended */
         if (ev[1] != 0) {
-            log_line("le pad %s: connection failed (status %#04x)", addr_str(l->addr), ev[1]);
+            log_show("%s: connection failed (status %#04x)", pad_label(l), ev[1]);
             link_free(h, l);
             break;
         }
@@ -491,11 +502,23 @@ void le_on_meta(host_t *h, const unsigned char *ev, int len)
         l->connected = 1;
         l->handle = le16(ev + 2) & 0x0FFF;
         l->t_conn = now_ms();
-        log_line("le pad %s: connected, handle %#05x", addr_str(l->addr), l->handle);
+        log_show("%s: connected, starting it", pad_label(l));
+        if (l->le_s.ns2) {          /* AnyController: its reports in one packet, if it can */
+            uint8_t p[6];
+            put16(p, l->handle);
+            put16(p + 2, 251);
+            put16(p + 4, 2120);
+            send_cmd(h, OP_LE_SET_DATA_LENGTH, p, 6);
+        }
         break;
 
     case 0x02:  /* Advertising Report: one report per event, in practice */
         if (len >= 3 && ev[1] >= 1) on_advert(h, ev + 2, len - 2);
+        break;
+
+    case 0x07:  /* Data Length Change */
+        if (len >= 11) log_line("le: link %#05x sends packets of up to %u bytes and receives up to %u",
+                                le16(ev + 1) & 0x0FFF, le16(ev + 3), le16(ev + 7));
         break;
 
     case 0x08:  /* Read Local P-256 Public Key Complete */
@@ -1292,7 +1315,7 @@ void le_step(host_t *h, link_t *l, long now)
         }
         if (now - l->t_create > T_LE_CONNECT) {
             send_cmd(h, OP_LE_CREATE_CONN_CANCEL, NULL, 0);
-            log_line("le pad %s: did not connect", addr_str(l->addr));
+            log_show("%s: found but did not connect", pad_label(l));
             link_free(h, l);
         }
         return;

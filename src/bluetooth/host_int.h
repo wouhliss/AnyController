@@ -215,6 +215,8 @@ typedef struct {
     long ns2_t;
     uint8_t ns2_wait[2];            /* the command whose reply is awaited */
     uint16_t ns2_input, ns2_command, ns2_reply;     /* handles */
+    int ns2_reports, ns2_early;     /* input received; of it, from its first piece alone */
+    uint16_t ns2_odd;               /* another handle that sent something */
 } le_link;
 
 typedef struct {
@@ -428,6 +430,8 @@ void ns2_begin(link_t *l, uint16_t pid, int sync);
 void ns2_response(host_t *h, link_t *l, const uint8_t *d, int n);
 void ns2_notification(host_t *h, link_t *l, uint16_t handle, const uint8_t *d, int n);
 void ns2_step(host_t *h, link_t *l, long now);
+int  ns2_first_piece(host_t *h, link_t *l);
+const char *pad_label(const link_t *l);     /* host.c: for messages */
 int  ns2_power_off(host_t *h, link_t *l);
 
 #endif

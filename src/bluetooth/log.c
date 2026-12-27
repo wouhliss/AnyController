@@ -64,6 +64,46 @@ void log_line(const char *fmt, ...)
     fflush(out);
 }
 
+/* ---- on the screen (AnyController) ------------------------------------------- */
+
+#define SCREEN_LINES  32
+#define SCREEN_EVERY  1300      /* ms: more often, the PS5 drops some */
+
+static void (*g_screen)(const char *line);
+static char g_wait[SCREEN_LINES][160], g_last[160];
+static int g_wait_head, g_wait_n;
+static long g_screen_at;
+
+void log_screen(void (*show)(const char *line)) { g_screen = show; }
+
+void log_show(const char *fmt, ...)
+{
+    char line[160];
+    va_list ap;
+
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    log_line("%s", line);
+    if (!g_screen || strcmp(line, g_last) == 0) return;
+    memcpy(g_last, line, sizeof g_last);
+    if (g_wait_n == SCREEN_LINES) return;       /* the first ones matter most */
+    memcpy(g_wait[(g_wait_head + g_wait_n++) % SCREEN_LINES], line, sizeof line);
+}
+
+void log_screen_tick(void)
+{
+    static int number;
+    char out[200];
+
+    if (!g_screen || !g_wait_n || now_ms() < g_screen_at) return;
+    snprintf(out, sizeof out, "[debug %d] %s", ++number, g_wait[g_wait_head]);
+    g_wait_head = (g_wait_head + 1) % SCREEN_LINES;
+    g_wait_n--;
+    g_screen_at = now_ms() + SCREEN_EVERY;
+    g_screen(out);
+}
+
 unsigned long log_seq(void) { return g_seq; }
 
 unsigned long log_since(unsigned long from, char *out, size_t n)

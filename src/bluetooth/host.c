@@ -103,6 +103,21 @@ static void chan_init(chan *c, unsigned psm, unsigned scid)
     c->scid = scid;
 }
 
+/* AnyController: what to call a pad in messages. */
+const char *pad_label(const link_t *l)
+{
+    if (l->vid == 0x057E)
+        switch (l->pid) {
+        case 0x2006: return "Joy-Con L";
+        case 0x2007: return "Joy-Con R";
+        case 0x2009: return "Switch Pro";
+        case 0x2066: return "Joy-Con 2 R";
+        case 0x2067: return "Joy-Con 2 L";
+        case 0x2069: return "Switch 2 Pro";
+        }
+    return l->prof ? l->prof->name : addr_str(l->addr);
+}
+
 link_t *link_new(host_t *h, const unsigned char *addr)
 {
     int i;
@@ -141,12 +156,12 @@ void link_disconnect(host_t *h, link_t *l, const char *why)
     unsigned char p[3];
 
     if (!l->connected) {
-        log_line("pad %s: dropped (%s)", addr_str(l->addr), why);
+        log_show("%s: dropped (%s)", pad_label(l), why);
         link_free(h, l);
         return;
     }
     if (l->disconnecting) return;
-    log_line("pad %s: disconnecting (%s)", addr_str(l->addr), why);
+    log_show("%s: disconnecting (%s)", pad_label(l), why);
     put16(p, l->handle);
     p[2] = 0x13;                        /* remote user terminated */
     send_cmd(h, OP_DISCONNECT, p, 3);
@@ -989,7 +1004,7 @@ void link_ready(host_t *h, link_t *l)
     info.profile = l->prof->name;
     memcpy(info.addr, l->addr, 6);
     (void)info;
-    log_line("pad %s: ready as %s in slot %d", addr_str(l->addr), l->prof->name, slot_of(h, l));
+    log_show("%s: ready in slot %d, waiting for its input", pad_label(l), slot_of(h, l));
 }
 
 /* The pad's virtual DualSense is created at its first input, not when its
@@ -1006,7 +1021,7 @@ static void announce(host_t *h, link_t *l, int report_id, int len)
     info.pid = l->pid;
     info.profile = l->prof->name;
     memcpy(info.addr, l->addr, 6);
-    log_line("pad %s: first input (report %#04x, %d bytes): virtual DualSense created", addr_str(l->addr), report_id, len);
+    log_show("%s: first input (report %#04x, %d bytes)", pad_label(l), report_id, len);
     if (h->ev.on_connect) h->ev.on_connect(h->ev.ud, slot_of(h, l), &info);
 }
 
@@ -1125,6 +1140,7 @@ static void on_acl(host_t *h, const unsigned char *pkt, int len)
         memcpy(l->rx, pkt + 4, (size_t)dlen);
         l->rx_len = dlen;
         l->rx_need = 4 + (int)le16(pkt + 4);
+        if (l->le && l->rx_len < l->rx_need && ns2_first_piece(h, l)) return;
     }
     if (l->rx_need && l->rx_len >= l->rx_need) {
         int need = l->rx_need;
@@ -1386,7 +1402,7 @@ static void on_found(host_t *h, const unsigned char *rec, const unsigned char *e
         return;
     }
     if (h->defer_at && memcmp(h->defer_rec, rec, 6) == 0) h->defer_at = 0;
-    log_line("found gamepad %s (class %06x) after %ld ms of search", addr_str(rec), (unsigned)cod,
+    log_show("found gamepad %s (class %06x) after %ld ms of search", addr_str(rec), (unsigned)cod,
              now_ms() - h->search_started);
     pair_with(h, rec);
     {
@@ -1710,7 +1726,7 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
         }
         if (len < 13 || !(l = link_by_addr(h, ev + 5)) || l->connected) break;
         if (ev[2] != 0) {
-            log_line("pad %s: connection failed (status %#04x)", addr_str(l->addr), ev[2]);
+            log_show("%s: connection failed (status %#04x)", pad_label(l), ev[2]);
             /* A pad found in this search that did not answer the page is not
              * given up on: it is called again, up to REPAGE_TRIES more times,
              * and the search is held open meanwhile. Found late and called
@@ -1730,7 +1746,7 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
         l->connected = 1;
         l->handle = le16(ev + 3) & 0x0FFF;
         l->t_conn = now_ms();
-        log_line("pad %s: connected, handle %#05x", addr_str(l->addr), l->handle);
+        log_show("%s: connected, starting it", pad_label(l));
         break;
 
     case 0x05:  /* Disconnection Complete: status, handle, reason */
@@ -1739,7 +1755,7 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
             if (ev[2] == 0) ghost_note(h, le16(ev + 3) & 0x0FFF);
             break;
         }
-        log_line("pad %s: disconnected (reason %#04x)", addr_str(l->addr), ev[5]);
+        log_show("%s: disconnected (reason %#04x)", pad_label(l), ev[5]);
         link_free(h, l);
         h->own_gone[(h->own_gone_next - 1) & 3] = 0;    /* its end has been read */
         break;

@@ -33,7 +33,13 @@ jobs:
           major=$(awk '/ANYCONTROLLER_VERSION_MAJOR/ {print $3}' include/anycontroller.h)
           minor=$(awk '/ANYCONTROLLER_VERSION_MINOR/ {print $3}' include/anycontroller.h)
           patch=$(awk '/ANYCONTROLLER_VERSION_PATCH/ {print $3}' include/anycontroller.h)
-          expected="v${major}.${minor}.${patch}"
+          suffix=$(sed -n 's/.*ANYCONTROLLER_VERSION_SUFFIX *"\([^"]*\)".*/\1/p' include/anycontroller.h)
+          debug=$(awk '/define ANYCONTROLLER_DEBUG/ {print $3}' include/anycontroller.h)
+          expected="v${major}.${minor}.${patch}${suffix}"
+          if [ -z "$suffix" ] && [ "$debug" != 0 ]; then
+            echo "::error::Debug messages are on: set ANYCONTROLLER_DEBUG to 0 for a final version"
+            exit 1
+          fi
           if [ "$TAG" != "$expected" ]; then
             echo "::error::Tag $TAG does not match include/anycontroller.h ($expected)"
             exit 1
@@ -90,11 +96,15 @@ jobs:
           tag_name: ${{ env.TAG }}
           name: AnyController ${{ env.TAG }}
           generate_release_notes: true
+          # v1.2.3-beta.1 and the like are test versions, not the latest release.
+          prerelease: ${{ contains(env.TAG, '-') }}
           files: |
             anycontroller.elf
             anycontroller.elf.json
             SHA256SUMS
           body: |
+            ${{ contains(env.TAG, '-') && '**Test version.** It shows numbered debug messages on the screen while controllers connect.' || '' }}
+
             ## Install
 
             **Direct:** send `anycontroller.elf` to your ELF loader on port 9021, e.g.

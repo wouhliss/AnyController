@@ -33,15 +33,17 @@
 #define T_NS2_ATT      1500         /* before a request is repeated */
 #define T_NS2_CMD      1000
 #define NS2_TRIES         4
+#define T_NS2_MUTE     2000         /* ready but no input: it is asked again */
+#define NS2_MUTE_TRIES    3
 #define NS2_MTU         185
 
-enum { N_START, N_MTU, N_CHARS, N_GATE, N_REPLY_ON, N_COMMANDS, N_INPUT_ON, N_DONE };
+enum { N_START, N_MTU, N_CHARS, N_GATE, N_REPLY_ON, N_COMMANDS, N_RATE, N_INPUT_ON, N_DONE };
 
 /* Start-up commands, in order. */
 enum {
     C_CAL_USER_1, C_CAL_FACTORY_1, C_CAL_USER_2, C_CAL_FACTORY_2,
     C_PAIR_HOST, C_PAIR_KEY, C_PAIR_CHECK, C_PAIR_DONE,
-    C_FEATURES_SET, C_FEATURES_ON, C_LEDS, C_COUNT
+    C_FEATURES_SET, C_FEATURES_ON, C_LEDS, C_LEDS_STEADY, C_COUNT
 };
 
 static const uint32_t cal_addr[4] = { 0x1FC040, 0x0130A8, 0x1FC060, 0x0130E8 };
@@ -154,14 +156,17 @@ static int start_command(host_t *h, link_t *l, int i)
         d[0] = (uint8_t)(1u << ((l->out.player ? l->out.player : 1) - 1)) & 0x0F;
         command(h, l, 0x09, 0x07, d, 8);
         return 1;
+    case C_LEDS_STEADY:                         /* they go on blinking otherwise */
+        command(h, l, 0x09, 0x08, d, 4);
+        return 1;
     default:
         return 0;
     }
 }
 
-static void write_handle(host_t *h, link_t *l, uint16_t handle)
+static void write_handle(host_t *h, link_t *l, uint16_t handle, uint8_t value)
 {
-    uint8_t q[5] = { 0x12, 0, 0, 0x01, 0x00 };
+    uint8_t q[5] = { 0x12, 0, 0, value, 0x00 };
 
     put16(q + 1, handle);
     le_att_send(h, l, q, 5);
@@ -189,13 +194,16 @@ static void go(host_t *h, link_t *l, int state)
         le_att_send(h, l, q, 7);
         break;
     case N_GATE:
-        write_handle(h, l, H_GATE);
+        write_handle(h, l, H_GATE, 1);
         break;
     case N_REPLY_ON:
-        write_handle(h, l, (uint16_t)(e->ns2_reply + 1));
+        write_handle(h, l, (uint16_t)(e->ns2_reply + 1), 1);
+        break;
+    case N_RATE:                        /* a descriptor the console writes before the next one */
+        write_handle(h, l, (uint16_t)(e->ns2_input + 2), 0x85);
         break;
     case N_INPUT_ON:
-        write_handle(h, l, (uint16_t)(e->ns2_input + 1));
+        write_handle(h, l, (uint16_t)(e->ns2_input + 1), 1);
         break;
     default:
         break;
@@ -209,7 +217,7 @@ static void next_command(host_t *h, link_t *l, long now)
     e->ns2_tries = 0;
     e->ns2_t = now;
     while (e->ns2_cmd < C_COUNT && !start_command(h, l, e->ns2_cmd)) e->ns2_cmd++;
-    if (e->ns2_cmd >= C_COUNT) go(h, l, N_INPUT_ON);
+    if (e->ns2_cmd >= C_COUNT) go(h, l, N_RATE);
 }
 
 static void chars_found(host_t *h, link_t *l)
@@ -221,6 +229,8 @@ static void chars_found(host_t *h, link_t *l)
     if (!e->ns2_input) e->ns2_input = H_INPUT;
     if (!e->ns2_command) e->ns2_command = H_COMMAND;
     if (!e->ns2_reply) e->ns2_reply = H_REPLY;
+    log_show("%s: handles input %#x command %#x reply %#x, MTU %u", pad_label(l),
+             e->ns2_input, e->ns2_command, e->ns2_reply, e->mtu);
     go(h, l, N_GATE);
 }
 
@@ -233,6 +243,8 @@ static void finished(host_t *h, link_t *l)
     r->vid = l->vid;
     r->pid = l->pid;
     db_save(h);
+    l->le_s.ns2_t = now_ms();
+    l->le_s.ns2_tries = 0;
     go(h, l, N_DONE);
     link_ready(h, l);
 }
@@ -246,8 +258,9 @@ void ns2_response(host_t *h, link_t *l, const uint8_t *d, int n)
 
     if (!err && d[0] != e->req[0] + 1) return;
     e->req_len = 0;
-    if (err) log_line("le pad %s: request %#04x refused in step %d (error %#04x)",
-                      addr_str(l->addr), d[1], e->ns2_state, d[4]);
+    /* The end of the list of characteristics is an error too. */
+    if (err && e->ns2_state != N_CHARS)
+        log_show("%s: request %#04x refused in step %d (error %#04x)", pad_label(l), d[1], e->ns2_state, d[4]);
 
     switch (e->ns2_state) {
     case N_MTU:
@@ -279,6 +292,9 @@ void ns2_response(host_t *h, link_t *l, const uint8_t *d, int n)
         e->ns2_cmd = 0;
         next_command(h, l, now_ms());
         break;
+    case N_RATE:                                /* fine if refused */
+        go(h, l, N_INPUT_ON);
+        break;
     case N_INPUT_ON:
         if (err) link_disconnect(h, l, "it would not send its input");
         else finished(h, l);
@@ -308,9 +324,9 @@ static void on_reply(host_t *h, link_t *l, const uint8_t *d, int n)
             ns2_calibration(l->pctx.bytes, i > C_CAL_FACTORY_1, cal + 2, 1);
         }
     } else if (d[1] != 0x01) {
-        log_line("le pad %s: command %#04x/%#04x refused", addr_str(l->addr), d[0], d[3]);
+        log_show("%s: command %#04x/%#04x refused", pad_label(l), d[0], d[3]);
     } else if (i == C_PAIR_DONE) {
-        log_line("le pad %s: paired with this console", addr_str(l->addr));
+        log_show("%s: paired with this PS5", pad_label(l));
     }
     e->ns2_cmd++;
     next_command(h, l, now_ms());
@@ -325,10 +341,31 @@ void ns2_notification(host_t *h, link_t *l, uint16_t handle, const uint8_t *d, i
         on_reply(h, l, d, n);
     } else if (handle == e->ns2_input && n > 0) {
         if (n > (int)sizeof rep - 1) n = (int)sizeof rep - 1;
+        e->ns2_reports++;
         rep[0] = 0x05;
         memcpy(rep + 1, d, (size_t)n);
         link_input(h, l, rep, n + 1);
+    } else if (!e->ns2_odd) {
+        e->ns2_odd = handle;
+        log_show("%s: %d bytes from handle %#x, not expected", pad_label(l), n, handle);
     }
+}
+
+/* A report is longer than an LE packet may be, and then comes in pieces. Any
+ * of them can go to the system's driver, which reads the same pipe, and the
+ * report would be lost with it. The first piece has all the controls: it is
+ * read alone, and the others are let go. */
+int ns2_first_piece(host_t *h, link_t *l)
+{
+    le_link *e = &l->le_s;
+    const uint8_t *f = l->rx;           /* length, channel, then the notification */
+
+    if (!e->ns2 || !e->ns2_input || l->rx_len < 4 + 3 + NS2_CONTROLS || le16(f + 2) != CID_ATT ||
+        f[4] != 0x1B || le16(f + 5) != e->ns2_input) return 0;
+    e->ns2_early++;
+    ns2_notification(h, l, e->ns2_input, f + 7, l->rx_len - 7);
+    l->rx_need = 0;
+    return 1;
 }
 
 void ns2_step(host_t *h, link_t *l, long now)
@@ -347,13 +384,25 @@ void ns2_step(host_t *h, link_t *l, long now)
         }
         /* None of them is vital: without its calibration or its pairing the
          * pad still plays. */
-        log_line("le pad %s: no answer to command %#04x/%#04x, going on without it",
-                 addr_str(l->addr), e->ns2_wait[0], e->ns2_wait[1]);
+        log_show("%s: no answer to command %#04x/%#04x, going on without it",
+                 pad_label(l), e->ns2_wait[0], e->ns2_wait[1]);
         e->ns2_cmd++;
         next_command(h, l, now);
     } else if (e->ns2_state != N_DONE && e->req_len && now - e->t_req > T_NS2_ATT) {
+        if (e->req_tries >= NS2_TRIES) log_show("%s: step %d not answered", pad_label(l), e->ns2_state);
         if (e->req_tries >= NS2_TRIES) link_disconnect(h, l, "GATT not answered");
         else le_att_send(h, l, e->req, e->req_len);
+    } else if (e->ns2_state == N_DONE && !l->announced && e->ns2_tries <= NS2_MUTE_TRIES &&
+               now - e->ns2_t > T_NS2_MUTE) {
+        static const uint8_t report[4] = { 0x05 };
+
+        log_show("%s: no usable input after %d s (%d reports, %d in pieces)%s", pad_label(l),
+                 (e->ns2_tries + 1) * T_NS2_MUTE / 1000, e->ns2_reports, e->ns2_early,
+                 e->ns2_tries < NS2_MUTE_TRIES ? ", asking again" : "");
+        e->ns2_t = now;
+        if (e->ns2_tries++ >= NS2_MUTE_TRIES || e->ns2_reports) return;
+        if (e->ns2_tries == 2) command(h, l, 0x03, 0x0A, report, 4);    /* choose report 0x05 */
+        write_handle(h, l, (uint16_t)(e->ns2_input + 1), 1);
     }
 }
 

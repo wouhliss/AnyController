@@ -842,6 +842,7 @@ static const uint16_t ns2_pro_ids[][2] = {
 typedef struct {
     joycon_ctx jc;                  /* first: joycon_parse and switch_parse use it */
     int joycon;
+    uint8_t level;                  /* battery, 0 .. 4: only whole reports have it */
     struct { int16_t mid[2], up[2], down[2]; uint8_t set; } cal[2];
 } ns2_ctx;
 _Static_assert(sizeof(ns2_ctx) <= PROFILE_CTX_MAX, "PROFILE_CTX_MAX is too small");
@@ -853,6 +854,7 @@ static void ns2_setup(void *ctx, uint16_t vid, uint16_t pid)
 
     (void)vid;
     c->joycon = pid != 0x2069;
+    c->level = 4;
     c->jc.right = pid == 0x2066;
     c->jc.sw.pid = pid;
     for (s = 0; s < 2; s++)
@@ -913,9 +915,12 @@ static int ns2_parse(void *ctx, const uint8_t *rep, int n, pad_state *st)
     uint8_t r[12] = { 0x30 };
     int mv, got;
 
-    if (rep[0] != 0x05 || n < 1 + 33) return PARSE_NONE;
-    mv = d[31] | d[32] << 8;
-    r[2] = (uint8_t)((mv >= 4000 ? 4 : mv >= 3850 ? 3 : mv >= 3700 ? 2 : mv >= 3500 ? 1 : 0) << 5);
+    if (rep[0] != 0x05 || n < 1 + NS2_CONTROLS) return PARSE_NONE;
+    if (n >= 1 + 33) {
+        mv = d[31] | d[32] << 8;
+        c->level = mv >= 4000 ? 4 : mv >= 3850 ? 3 : mv >= 3700 ? 2 : mv >= 3500 ? 1 : 0;
+    }
+    r[2] = (uint8_t)(c->level << 5);
     r[3] = d[4];
     r[4] = d[5] & 0x3F;
     r[5] = d[6];

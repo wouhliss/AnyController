@@ -8,6 +8,13 @@ int  log_open(const char *path);
 void log_close(void);
 void log_line(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
+/* AnyController, test versions: a line that is also shown on the screen. They
+ * are numbered and shown one at a time, by log_screen_tick(). Without
+ * log_screen() it is log_line(). */
+void log_show(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void log_screen(void (*show)(const char *line));
+void log_screen_tick(void);
+
 /* Dialog mode: the last lines are also kept in memory, numbered from 0, so
  * a client can ask for the lines written since the last one it saw. */
 unsigned long log_seq(void);    /* number of the next line to be written */

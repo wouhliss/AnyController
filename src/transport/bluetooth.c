@@ -84,6 +84,7 @@ typedef struct {
     bool      alone;            /* split on purpose: not joined by itself */
     bool      typed;            /* its first report has been looked at */
     long      gesture_since;
+    bool      shown;            /* show_buttons(): a button is down */
 } Pad;
 
 static Pad pads[HOST_MAX_PADS];
@@ -109,11 +110,11 @@ static void give_vpad(int slot)
     p->refused_since = 0;
     p->vpad = vpad_create(VPAD_DEFAULT_USER);
     if (!p->vpad) {
-        log_line("slot %d: no virtual DualSense available", slot);
+        log_show("slot %d: the PS5 refused a virtual DualSense (errno %d)", slot, errno);
         hooks.notify("%s connected, but no DualSense slot is free", p->name);
         return;
     }
-    log_line("slot %d: %s -> vpad handle=%d", slot, p->name, (int)p->vpad->handle);
+    log_show("slot %d: virtual DualSense %d created for %s", slot, (int)p->vpad->handle, p->name);
     hooks.notify("%s connected as DualSense (Bluetooth)", p->name);
 }
 
@@ -132,7 +133,7 @@ static void join(int a, int b)
     pads[b].partner = a;
     pads[a].alone = pads[b].alone = false;
     pads[a].gesture_since = pads[b].gesture_since = 0;
-    log_line("slots %d and %d: Joy-Cons joined", a, b);
+    log_show("slots %d and %d: Joy-Cons joined", a, b);
     if (!pads[owner].vpad)
         give_vpad(owner);
     hooks.notify("Joy-Con pair ready as one controller");
@@ -253,6 +254,21 @@ static void on_connect(void *ud, int slot, const pad_info *info)
     log_line("slot %d: %s (%04x:%04x)", slot, info->profile, info->vid, info->pid);
 }
 
+/* Test versions: the first buttons pressed on a pad, to see that they arrive. */
+static void show_buttons(int slot, const Pad *p)
+{
+    static int left[HOST_MAX_PADS];
+
+    if (!ANYCONTROLLER_DEBUG)
+        return;
+    if (!p->typed)
+        left[slot] = 3;
+    else if (left[slot] > 0 && p->state.buttons && !p->shown) {
+        left[slot]--;
+        log_show("slot %d: buttons %#x arrive", slot, (unsigned)p->state.buttons);
+    }
+}
+
 static void on_state(void *ud, int slot, const pad_state *st)
 {
     Pad *p = &pads[slot], *owner = p;
@@ -263,6 +279,8 @@ static void on_state(void *ud, int slot, const pad_state *st)
     if (!p->used)
         return;
     p->state = *st;
+    show_buttons(slot, p);
+    p->shown = st->buttons != 0;
     if (in_use(st))
         p->touched_ms = now;
     if (!p->typed)
@@ -285,7 +303,7 @@ static void on_state(void *ud, int slot, const pad_state *st)
         owner->refused_since = 0;
     } else if (!owner->refused_since) {
         owner->refused_since = now;
-        log_line("slot %d: the virtual DualSense refused input (errno %d)", slot, errno);
+        log_show("slot %d: the virtual DualSense refused input (errno %d)", slot, errno);
     }
 }
 
@@ -419,7 +437,7 @@ static void try_open(void)
             state = BT_OPEN;
             next_search_ms = 0;
             keen_until_ms = now_ms() + SEARCH_KEEN_MS;
-            log_line("Bluetooth open after %d tries", tries);
+            log_show("Bluetooth open, searching for controllers");
             if (hci.ops->missing_reads && hci.ops->missing_reads(hci.ctx) > 0)
                 hooks.notify("Another payload is using Bluetooth. Stop it if pairing fails");
             return;
@@ -430,7 +448,7 @@ static void try_open(void)
         next_try_ms = now_ms() + OPEN_RETRY_MS;
         return;
     }
-    log_line("Bluetooth does not answer after %d tries, trying again later", tries);
+    log_show("Bluetooth does not answer after %d tries, trying again later", tries);
     if (!failure_notified) {
         failure_notified = true;
         hooks.notify("Bluetooth does not answer. USB controllers still work");
@@ -440,13 +458,20 @@ static void try_open(void)
 
 /* ---- public -------------------------------------------------------------- */
 
+static void show_line(const char *line)
+{
+    hooks.notify("%s", line);
+}
+
 void bt_init(const BtHooks *h)
 {
     hooks = *h;
     mkdir(STATE_DIR, 0755);
     log_open(LOG_PATH);
-    log_line("=== AnyController %d.%d.%d ===", ANYCONTROLLER_VERSION_MAJOR,
-             ANYCONTROLLER_VERSION_MINOR, ANYCONTROLLER_VERSION_PATCH);
+    log_line("=== AnyController %d.%d.%d%s ===", ANYCONTROLLER_VERSION_MAJOR,
+             ANYCONTROLLER_VERSION_MINOR, ANYCONTROLLER_VERSION_PATCH, ANYCONTROLLER_VERSION_SUFFIX);
+    if (ANYCONTROLLER_DEBUG)
+        log_screen(show_line);
     /* Pairings last for one run, as in AnyPad PS5: keys left over from an
      * earlier run are what its author found pads failing to reconnect on. */
     unlink(DB_PATH);
@@ -475,6 +500,7 @@ void bt_wake(void)
 
 bool bt_poll(int wait_ms)
 {
+    log_screen_tick();
     if (state == BT_OPENING && now_ms() >= next_try_ms)
         try_open();
     if (state != BT_OPEN)

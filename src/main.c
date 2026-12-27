@@ -431,9 +431,9 @@ int main(void)
     signal(SIGINT,  signal_handler);
     signal(SIGTERM, signal_handler);
 
-    klog_printf("[AnyController] === Starting v%d.%d.%d (pid %d) ===\n",
+    klog_printf("[AnyController] === Starting v%d.%d.%d%s (pid %d) ===\n",
                 ANYCONTROLLER_VERSION_MAJOR, ANYCONTROLLER_VERSION_MINOR,
-                ANYCONTROLLER_VERSION_PATCH, getpid());
+                ANYCONTROLLER_VERSION_PATCH, ANYCONTROLLER_VERSION_SUFFIX, getpid());
 
     take_over_previous_instance();
     controller_drivers_init();
@@ -449,9 +449,9 @@ int main(void)
     for (int i = 0; i < MAX_CONTROLLERS; i++)
         controllers[i].fd = -1;
 
-    notify("AnyController v%d.%d.%d running - plug in a controller or put it in pairing mode",
+    notify("AnyController v%d.%d.%d%s running - plug in a controller or put it in pairing mode",
            ANYCONTROLLER_VERSION_MAJOR, ANYCONTROLLER_VERSION_MINOR,
-           ANYCONTROLLER_VERSION_PATCH);
+           ANYCONTROLLER_VERSION_PATCH, ANYCONTROLLER_VERSION_SUFFIX);
 
     const BtHooks bt_hooks = { notify, service_usb };
     bt_init(&bt_hooks);

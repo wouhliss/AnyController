@@ -83,6 +83,10 @@ Joy-Con 2 and the Switch 2 Pro Controller connect over Bluetooth only; a cable j
 
 **Pairing one with the PS5 takes it off your Switch 2.** The controller remembers whose it is. To use it with the Switch 2 again, attach it to the console, or for the Pro Controller connect its cable. Unlike other controllers, it still reconnects after the payload has been sent again.
 
+### Test versions
+
+Versions such as `0.4.1-beta.1` show numbered `[debug …]` messages on the screen while a controller connects. When reporting a problem, a photo of the last few is enough. Every version also writes them to `/data/anycontroller/bluetooth.log`, which can be copied over FTP.
+
 ### The DualSense blinking blue
 
 The DualSense shares the Bluetooth chip with these controllers. In AnyPad PS5 and projects based on it, a DualSense that switches off can stay blinking blue until the console restarts: the payload reads the "disconnected" event meant for the PS5, which then believes the DualSense is still there.
