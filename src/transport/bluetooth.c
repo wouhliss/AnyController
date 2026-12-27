@@ -436,13 +436,20 @@ static void on_system_pad_freed(void *ud)
     hooks.notify("The DualSense was stuck and should be free now. Press its PS button again");
 }
 
-static void on_aside(void *ud, int pairing)
+static void on_aside(void *ud, host_aside why)
 {
     (void)ud;
-    if (pairing)
+    switch (why) {
+    case ASIDE_CALL:
+        hooks.notify("A DualSense is calling the PS5. Wait 30 seconds: Bluetooth controllers pause for a moment");
+        break;
+    case ASIDE_PAIRING:
         hooks.notify("Making room to pair a DualSense. Other controllers wait for a minute");
-    else
-        hooks.notify("A PlayStation controller is calling. If it does not connect, press its PS button again");
+        break;
+    case ASIDE_LINK:
+        hooks.notify("A DualSense is connecting. Bluetooth controllers pause for a moment");
+        break;
+    }
 }
 
 /* Switches a controller off, both halves of a pair. */
@@ -530,6 +537,8 @@ static void read_console_log(long now)
         return;
     }
     while (console_log_next(devices, n, &news)) {
+        if (news.event == CONSOLE_ADDED)
+            host_system_has_pad(host);
         for (int i = 0; i < n; i++) {
             Pad *p = &pads[slots[i]];
 

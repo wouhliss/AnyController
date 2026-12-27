@@ -77,7 +77,14 @@
 #define T_ASIDE_PAIRING 60000   /* AnyController: ... and while a controller is paired with the system */
 #define T_ASIDE_GAP     10000   /* between two of those, so that ours are looked for now and then */
 #define T_INQ_STRAY      3000   /* results of our own search still come this long after its end */
-#define T_ACL_HOLD       4000   /* the system's new link is left all the data for this long */
+#define T_ACL_HOLD      12000   /* the system's new link is left all the data for this long: two attempts */
+#define T_ACL_ADDED      1500   /* ... or this long after the PS5 says that it has the controller */
+#define T_ACL_SETTLED    3000   /* links seen this soon after our reads began were there before */
+#define T_LINK_YOUNG    30000   /* the events are the system's too, this long after its link began */
+#define T_CALL_AGAIN    20500   /* a DualSense whose call was missed calls again 22 s later: */
+#define T_CALL_HOLD      6500   /* ... the data is the system's from before to after that */
+#define ACL_READS_ASIDE     1   /* the system keeps one read pending: this leaves it half of the data... */
+#define ACL_READS_SHARED    2   /* ... and this a third, enough for a DualSense that sends 250 reports/s */
 #define T_ACL_KNOWN     10000   /* a link of the system's is new if silent for this long */
 #define T_CHAN_CONNECT  2500
 #define T_SEC_STALL      800    /* AnyController: a step of the encryption not heard of by then is asked about */
@@ -360,6 +367,8 @@ struct host {
     long inq_ours_until;            /* inquiry results that come later are the system's */
     int inq_fresh;                  /* none of ours was going on when this one was started */
     struct { unsigned handle; long seen; } sys_link[4];     /* links of the system's that sent data */
+    long acl_since;                 /* since when data is read: a pad of ours is linked */
+    long acl_hold_at;               /* a call missed by the system is expected again then, 0: none */
     long acl_hold_until;
     int inquiring;
     unsigned char defer_rec[14];    /* a pad found whose extended answer came empty (cut short) */

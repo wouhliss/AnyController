@@ -280,6 +280,16 @@ bool console_log_next(const uint32_t *devices, int n, ConsoleNews *news)
         if (strstr(line, "[AnyController]"))
             continue;
         copy_line();
+        if (strstr(line, "SCE_MBUS_EVENT_DEVICE_ADDED") && number_after(line, "DeviceId", &news->device)) {
+            bool listed = false;
+            for (int i = 0; i < n; i++)
+                listed |= devices[i] == news->device;
+            if (listed)
+                continue;
+            news->event = CONSOLE_ADDED;
+            news->user = 0;
+            return true;
+        }
         if (!read_news(news, &row_id))
             continue;
         for (int i = 0; i < n; i++)

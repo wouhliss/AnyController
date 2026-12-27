@@ -99,9 +99,9 @@ Joy-Con 2 and the Switch 2 Pro Controller connect over Bluetooth only; a cable j
 
 ### Pairing a new DualSense
 
-A DualSense is paired with the PS5 as usual, by cable or from the PS5's settings. It uses the same Bluetooth chip, so AnyController stops searching for a minute when it notices one: when a DualSense is plugged in or unplugged, is in pairing mode, or calls the PS5, and when the PS5 itself searches. A message says so. Controllers that are already connected keep working.
+A DualSense is paired with the PS5 as usual, by cable or from the PS5's settings. The PS5 has two Bluetooth radios in one chip. Its first DualSense seems to be on the one that AnyController leaves alone, further ones on the one that your other controllers use. So when AnyController notices such a DualSense, it stops searching for up to a minute, and your Bluetooth controllers pause for a few seconds while it connects. A message says so.
 
-If it still doesn't pair, stop the payload, pair the DualSense, and send the payload again.
+If a DualSense keeps blinking although AnyController is stopped, restart the console: the PS5 may believe that it is still connected. If it only fails while AnyController runs, disconnect the other Bluetooth controllers, connect the DualSense, then connect them again. **None of this has been confirmed on a console yet.**
 
 ### Test versions
 

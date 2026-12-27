@@ -23,6 +23,12 @@
 
 typedef struct host host_t;
 
+typedef enum {
+    ASIDE_CALL,                 /* it called, and the system missed that */
+    ASIDE_PAIRING,              /* it is being paired */
+    ASIDE_LINK,                 /* it is connecting: our pads pause meanwhile */
+} host_aside;
+
 typedef struct {
     void (*on_connect)(void *ud, int slot, const pad_info *info);
     void (*on_state)(void *ud, int slot, const pad_state *st);
@@ -36,8 +42,8 @@ typedef struct {
      * just been freed; switched on again, it should connect. NULL: ignored. */
     void (*on_system_pad_freed)(void *ud);
     /* AnyController: everything but the pads already connected waits, so that a
-     * controller can connect to the system (`pairing`: be paired with it). */
-    void (*on_aside)(void *ud, int pairing);
+     * controller can connect to the system. */
+    void (*on_aside)(void *ud, host_aside why);
 } host_events;
 
 /* Prepares the controller and loads the paired pads from db_path. Returns
@@ -55,6 +61,9 @@ int  host_search(host_t *h, int ms);
  * chip's events to the system for a minute; connected pads play on. Returns 0
  * if it cannot now, because a pad is being linked. */
 int  host_make_room(host_t *h);
+
+/* AnyController: the system has a new controller: its link is set up. */
+void host_system_has_pad(host_t *h);
 
 /* AnyController: switches the pad in `slot` off and ends its link. It stays
  * paired: switched on again, it reconnects. */

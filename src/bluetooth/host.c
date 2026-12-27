@@ -975,6 +975,7 @@ void link_input(host_t *h, link_t *l, const unsigned char *rep, int len)
     }
     if (r == PARSE_FULL) l->full = 1;
     if (r != PARSE_NONE && l->ready && !l->announced) announce(h, l, rep[0], len);
+    if (now_ms() < h->acl_hold_until) return;       /* read before the pause: it would stay pressed */
     if (r != PARSE_NONE && l->ready && h->ev.on_state)
         h->ev.on_state(h->ev.ud, slot_of(h, l), &l->st);
 }
@@ -1468,7 +1469,7 @@ static void stop_inquiry(host_t *h)
 
 static int yielding(const host_t *h, long now) { return now < h->yield_until; }
 
-static int stand_aside(host_t *h, long ms, int pairing)
+static int stand_aside(host_t *h, long ms, host_aside why)
 {
     long now = now_ms();
     int i;
@@ -1483,31 +1484,51 @@ static int stand_aside(host_t *h, long ms, int pairing)
     reads_for(h, 0);
     if (h->yield_until < now + ms) h->yield_until = now + ms;
     h->hci.ops->yield(h->hci.ctx, (int)(h->yield_until - now));
-    if (h->ev.on_aside) h->ev.on_aside(h->ev.ud, pairing);
+    if (h->ev.on_aside) h->ev.on_aside(h->ev.ud, why);
     return 1;
 }
 
 static void system_pairs(host_t *h, const char *how)
 {
-    if (now_ms() < h->aside_again || !stand_aside(h, T_ASIDE_PAIRING, 1)) return;
+    if (now_ms() < h->aside_again || !stand_aside(h, T_ASIDE_PAIRING, ASIDE_PAIRING)) return;
     h->aside_again = h->yield_until + T_ASIDE_GAP;
     log_show("system pairing (%s): standing aside for %d s", how, T_ASIDE_PAIRING / 1000);
 }
 
 int host_make_room(host_t *h)
 {
-    if (!stand_aside(h, T_ASIDE_PAIRING, 1)) return 0;
+    if (!stand_aside(h, T_ASIDE_PAIRING, ASIDE_PAIRING)) return 0;
     log_show("a DualSense was plugged in or out: standing aside for %d s", T_ASIDE_PAIRING / 1000);
     return 1;
 }
 
-/* Data for a link that is not ours went here instead of to the system. For one
- * that just began, each piece matters: our pads pause while it is set up. */
+/* The data of all links comes through one endpoint, and each packet goes to
+ * whoever asked first, as the events do. A DualSense that loses one while its
+ * link is set up is dropped, so our reads stop meanwhile: our pads pause. Once
+ * it is connected, only some of its input is lost, and few reads of ours leave
+ * it enough. */
+static void hold_data(host_t *h, long until)
+{
+    int i;
+
+    h->acl_hold_until = until;
+    for (i = 0; i < HOST_MAX_PADS; i++) {       /* nothing stays pressed meanwhile */
+        link_t *l = &h->links[i];
+        pad_state idle = l->st;
+        if (!l->used || !l->ready || !l->announced || !h->ev.on_state) continue;
+        idle.buttons = idle.half_buttons = 0;
+        idle.half_rail = idle.l2 = idle.r2 = 0;
+        idle.lx = idle.ly = idle.rx = idle.ry = idle.half_x = idle.half_y = 128;
+        h->ev.on_state(h->ev.ud, i, &idle);
+    }
+}
+
+/* A packet of a link of the system's came here. */
 static void system_data(host_t *h, unsigned handle, long now)
 {
     int i, k = 0;
 
-    if (handle >= 0x200) return;                /* LE: one of ours, just opened or closed */
+    if (handle >= LE_HANDLE_FIRST) return;      /* one of ours, just opened or closed */
     for (i = 0; i < 4; i++)
         if (h->own_gone[i] == handle + 1 && now - h->own_gone_at[i] < T_OWN_LATE) return;
     for (i = 0; i < 4; i++) {
@@ -1519,18 +1540,54 @@ static void system_data(host_t *h, unsigned handle, long now)
     }
     h->sys_link[k].handle = handle;
     h->sys_link[k].seen = now;
-    log_show("data of the PS5's own link %#05x came here", handle);
-    if (!yielding(h, now)) return;
-    h->acl_hold_until = now + T_ACL_HOLD;
-    for (i = 0; i < HOST_MAX_PADS; i++) {       /* nothing stays pressed meanwhile */
-        link_t *l = &h->links[i];
-        pad_state idle = l->st;
-        if (!l->used || !l->ready || !l->announced || !h->ev.on_state) continue;
-        idle.buttons = idle.half_buttons = 0;
-        idle.half_rail = idle.l2 = idle.r2 = 0;
-        idle.lx = idle.ly = idle.rx = idle.ry = idle.half_x = idle.half_y = 128;
-        h->ev.on_state(h->ev.ud, i, &idle);
+    if (now < h->acl_since + T_ACL_SETTLED || now < h->acl_hold_until + T_ACL_SETTLED) {
+        log_show("sharing with the PS5's own link %#05x", handle);
+        return;
     }
+    if (!yielding(h, now) && !stand_aside(h, T_LINK_YOUNG, ASIDE_LINK)) return;
+    if (h->yield_until < now + T_LINK_YOUNG) {
+        h->yield_until = now + T_LINK_YOUNG;
+        h->hci.ops->yield(h->hci.ctx, T_LINK_YOUNG);
+    }
+    log_show("the PS5 opens link %#05x: our controllers pause", handle);
+    h->acl_hold_at = 0;
+    hold_data(h, now + T_ACL_HOLD);
+}
+
+void host_system_has_pad(host_t *h)
+{
+    long now = now_ms();
+
+    if (now >= h->acl_hold_until) return;
+    log_show("the PS5 has its controller, ours go on");
+    if (h->acl_hold_until > now + T_ACL_ADDED) h->acl_hold_until = now + T_ACL_ADDED;
+}
+
+/* How many reads of data to keep. */
+static int data_reads(host_t *h, long now)
+{
+    int i, used = 0, linking = 0, shared = 0;
+
+    for (i = 0; i < HOST_MAX_PADS; i++) {
+        used |= h->links[i].used;
+        linking |= h->links[i].used && !h->links[i].ready;
+    }
+    if (!used) {
+        h->acl_since = h->acl_hold_at = 0;
+        return 0;
+    }
+    if (!h->acl_since) h->acl_since = now;
+    if (h->acl_hold_at && now >= h->acl_hold_at) {
+        h->acl_hold_at = 0;
+        if (yielding(h, now)) {
+            log_show("the controller should call the PS5 again now: ours pause");
+            hold_data(h, now + T_CALL_HOLD);
+        }
+    }
+    if (now < h->acl_hold_until) return 0;
+    if (linking) return HOST_ACL_READS;
+    for (i = 0; i < 4; i++) shared |= h->sys_link[i].seen && now - h->sys_link[i].seen < T_ACL_KNOWN;
+    return yielding(h, now) ? ACL_READS_ASIDE : shared ? ACL_READS_SHARED : HOST_ACL_READS;
 }
 
 /* Test versions: the system's events that were read here, never their contents
@@ -1779,9 +1836,10 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
                  * stand aside for a while, for the system to get the pad's
                  * next attempt (about 22 s later). Not while one of our pads
                  * is being linked; once the pause ends, the next call starts another. */
-                if (!yielding(h, now_ms()) && stand_aside(h, T_YIELD, 0)) {
+                if (!yielding(h, now_ms()) && stand_aside(h, T_YIELD, ASIDE_CALL)) {
                     memcpy(h->left_addr, ev + 2, 6);
                     h->left_at = now_ms();
+                    h->acl_hold_at = h->left_at + T_CALL_AGAIN;
                     log_show("%s calls the PS5, not us: standing aside for %d s", addr_str(ev + 2), T_YIELD / 1000);
                 }
                 break;
@@ -2447,15 +2505,13 @@ void host_poll(host_t *h, int timeout_ms)
     /* Event reads: all of them while pairing or waiting for a reply, none
      * while idle. */
     if (!h->dead) {
-        int used = 0;
         if (h->rescue && now - h->rescue_at > T_RESCUE) {
             log_line("system: no word of the call taken for it");
             h->rescue = 0;
         }
         if (reads_wanted(h, now)) reads_full(h);
         else reads_for(h, 0);
-        for (i = 0; i < HOST_MAX_PADS; i++) used |= h->links[i].used;
-        if (h->hci.ops->acl_reads) h->hci.ops->acl_reads(h->hci.ctx, used && now >= h->acl_hold_until ? HOST_ACL_READS : 0);
+        if (h->hci.ops->acl_reads) h->hci.ops->acl_reads(h->hci.ctx, data_reads(h, now));
         now = now_ms();
     }
     /* The radio is kept light for as long as Bluetooth is open, rather than
