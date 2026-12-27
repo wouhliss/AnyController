@@ -975,7 +975,6 @@ void link_input(host_t *h, link_t *l, const unsigned char *rep, int len)
     }
     if (r == PARSE_FULL) l->full = 1;
     if (r != PARSE_NONE && l->ready && !l->announced) announce(h, l, rep[0], len);
-    if (now_ms() < h->acl_hold_until) return;       /* read before the pause: it would stay pressed */
     if (r != PARSE_NONE && l->ready && h->ev.on_state)
         h->ev.on_state(h->ev.ud, slot_of(h, l), &l->st);
 }
@@ -1165,7 +1164,7 @@ static void pair_with(host_t *h, const unsigned char *rec)
     unsigned char p[13];
     link_t *l;
 
-    if (h->discovery_blocked || is_banned(h, rec) || link_by_addr(h, rec) ||
+    if (is_banned(h, rec) || link_by_addr(h, rec) ||
         (h->collision_blocked && memcmp(h->collision_addr, rec, 6) == 0)) return;
     if (db_find(h, rec)) {
         log_line("pad %s: in pairing mode again, forgetting its old key", addr_str(rec));
@@ -1204,7 +1203,7 @@ static void pair_with(host_t *h, const unsigned char *rec)
  *
  * <data dir>/ban.txt lists Bluetooth addresses (one per line, "AA:BB:CC:DD:EE:FF"
  * or "AABBCCDDEEFF", '#' starts a comment) that the search must never look at:
- * the console's own DualSense controllers. A banned address is skipped as soon
+ * a DualSense that must stay the PS5's, for one. A banned address is skipped as soon
  * as the search reports it, before anything else is done with it. With no
  * ban.txt nothing changes. */
 
@@ -1268,32 +1267,6 @@ static void log_eir(host_t *h, const unsigned char *rec, const unsigned char *ei
     log_line("inquiry: %s class %06x eir%s", addr_str(rec), (unsigned)cod, pos ? out : " (empty)");
 }
 
-/* The model a pad announces about itself in its extended inquiry response
- * (the Device ID record, type 0x10: source, vendor, product, version).
- * Returns 1 and the ids when it is there. */
-static int eir_device_id(const unsigned char *eir, int n, unsigned *vid, unsigned *pid)
-{
-    int i;
-
-    if (!eir) return 0;
-    for (i = 0; i + 1 < n && eir[i] > 0 && i + 1 + eir[i] <= n; i += 1 + eir[i]) {
-        if (eir[i + 1] == 0x10 && eir[i] >= 9) {
-            *vid = le16(eir + i + 4);
-            *pid = le16(eir + i + 6);
-            return 1;
-        }
-    }
-    return 0;
-}
-
-/* Sony's own pads for the console (DualSense and DualSense Edge): the
- * system pairs and keeps them, and a second pairing with another host breaks
- * them. They are never touched, on any console. */
-static int model_is_dualsense(unsigned vid, unsigned pid)
-{
-    return vid == 0x054C && (pid == 0x0CE6 || pid == 0x0DF2);
-}
-
 /* Whether an extended answer carries at least one field. */
 /* The pad's name from its search answer (complete or short name), "" if none. */
 static void eir_name(const unsigned char *eir, int n, char *out, int max)
@@ -1330,6 +1303,8 @@ static int ids_from_name(const char *name, uint16_t *vid, uint16_t *pid)
 {
     static const struct { const char *name; uint16_t vid, pid; } k[] = {
         { "Wireless Controller",      0x054C, 0x05C4 },     /* DualShock 4 and its clones */
+        { "DualSense Wireless Controller", 0x054C, 0x0CE6 },
+        { "DualSense Edge Wireless Controller", 0x054C, 0x0DF2 },
         { "Pro Controller",           0x057E, 0x2009 },     /* Switch Pro and pads emulating it */
         { "Joy-Con (L)",              0x057E, 0x2006 },
         { "Joy-Con (R)",              0x057E, 0x2007 },
@@ -1383,36 +1358,10 @@ static int not_the_systems(const host_t *h, const unsigned char *addr)
 static void on_found(host_t *h, const unsigned char *rec, const unsigned char *eir, int eir_len)
 {
     uint32_t cod = (uint32_t)rec[8] | (uint32_t)rec[9] << 8 | (uint32_t)rec[10] << 16;
-    unsigned vid, pid;
 
     if (now_ms() >= h->pair_until) return;
-    if (profile_class_is_gamepad(cod) && eir_device_id(eir, eir_len, &vid, &pid) && model_is_dualsense(vid, pid))
-        system_pairs(h, "a DualSense is in pairing mode");
-    if (h->discovery_blocked || is_banned(h, rec)) return;          /* banned: not even looked at */
+    if (is_banned(h, rec)) return;          /* banned: not even looked at */
     if (!profile_class_is_gamepad(cod)) return;
-    if (eir_device_id(eir, eir_len, &vid, &pid) && model_is_dualsense(vid, pid)) {
-        static unsigned char last[6];
-        static long last_at;
-        if (memcmp(last, rec, 6) != 0 || now_ms() - last_at > 30000) {
-            memcpy(last, rec, 6);
-            last_at = now_ms();
-            log_line("inquiry: %s is a DualSense (%04x:%04x), left alone", addr_str(rec), vid, pid);
-        }
-        /* Remember the identity for this host session, including later replies
-         * without EIR. Never persist this learned list to ban.txt. */
-        if (h->n_ban < 16) memcpy(h->ban[h->n_ban++], rec, 6);
-        else {
-            h->discovery_blocked = 1;
-            log_line("inquiry: exclusion list full; new Classic pairing blocked for this session");
-        }
-        /* It may have answered cut short before (no data, so no model then):
-         * that pending call is cancelled, never made. */
-        if (h->defer_at && memcmp(h->defer_rec, rec, 6) == 0) {
-            h->defer_at = 0;
-            log_line("inquiry: pending call to %s cancelled: it is a DualSense", addr_str(rec));
-        }
-        return;
-    }
     /* Empty EIR is not proof of USB truncation. Keep the existing bounded
      * wait heuristic, but validate framing separately before reaching here. */
     if (eir && !eir_has_fields(eir, eir_len)) {
@@ -1455,21 +1404,22 @@ static void stop_inquiry(host_t *h)
     h->inquiring = 0;
 }
 
-/* ---- room for the system's own controllers (AnyController) ----------------------
+/* ---- controllers of the system's (AnyController) ---------------------------------
  *
- * They are on the same controller of the chip as our pads, and each event goes
- * to whoever asked first: with ours asking for 40, a DualSense that is being
- * paired loses nearly every step. So as soon as one is, everything here but the
- * pads already connected waits. What tells:
- *   - a call from a controller that is not ours (the system missed that one, but
- *     gets the next);
- *   - an inquiry that is not ours: only the PS5's own pairing screen makes one;
- *   - a DualSense found in pairing mode;
- *   - one plugged in or out (host_make_room): pairing by cable. */
+ * The chip has two controllers. The system's first DualSense seems to be on the
+ * other one; a further one comes to this one, where each event and each packet
+ * of data goes to whoever asked first. Next to pads of ours it cannot be set up:
+ * the PS5 ends up with a "BT_UNKNOWN_DEVICE", and on losing the end of a link it
+ * may refuse that DualSense until it is restarted. So:
+ *   - a call to the system is left to it if no pad of ours is linked, else
+ *     turned down, and the player told to pair it with us instead: a DualSense
+ *     in pairing mode is a pad like any other here;
+ *   - while the PS5 itself searches, which only its pairing screen does, nothing
+ *     is searched for here. */
 
 static int yielding(const host_t *h, long now) { return now < h->yield_until; }
 
-static int stand_aside(host_t *h, long ms, host_aside why)
+static int stand_aside(host_t *h, long ms, host_system_news why)
 {
     long now = now_ms();
     int i;
@@ -1484,43 +1434,15 @@ static int stand_aside(host_t *h, long ms, host_aside why)
     reads_for(h, 0);
     if (h->yield_until < now + ms) h->yield_until = now + ms;
     h->hci.ops->yield(h->hci.ctx, (int)(h->yield_until - now));
-    if (h->ev.on_aside) h->ev.on_aside(h->ev.ud, why);
+    if (h->ev.on_system) h->ev.on_system(h->ev.ud, why);
     return 1;
 }
 
 static void system_pairs(host_t *h, const char *how)
 {
-    if (now_ms() < h->aside_again || !stand_aside(h, T_ASIDE_PAIRING, ASIDE_PAIRING)) return;
+    if (now_ms() < h->aside_again || !stand_aside(h, T_ASIDE_PAIRING, SYSTEM_PAIRING)) return;
     h->aside_again = h->yield_until + T_ASIDE_GAP;
     log_show("system pairing (%s): standing aside for %d s", how, T_ASIDE_PAIRING / 1000);
-}
-
-int host_make_room(host_t *h)
-{
-    if (!stand_aside(h, T_ASIDE_PAIRING, ASIDE_PAIRING)) return 0;
-    log_show("a DualSense was plugged in or out: standing aside for %d s", T_ASIDE_PAIRING / 1000);
-    return 1;
-}
-
-/* The data of all links comes through one endpoint, and each packet goes to
- * whoever asked first, as the events do. A DualSense that loses one while its
- * link is set up is dropped, so our reads stop meanwhile: our pads pause. Once
- * it is connected, only some of its input is lost, and few reads of ours leave
- * it enough. */
-static void hold_data(host_t *h, long until)
-{
-    int i;
-
-    h->acl_hold_until = until;
-    for (i = 0; i < HOST_MAX_PADS; i++) {       /* nothing stays pressed meanwhile */
-        link_t *l = &h->links[i];
-        pad_state idle = l->st;
-        if (!l->used || !l->ready || !l->announced || !h->ev.on_state) continue;
-        idle.buttons = idle.half_buttons = 0;
-        idle.half_rail = idle.l2 = idle.r2 = 0;
-        idle.lx = idle.ly = idle.rx = idle.ry = idle.half_x = idle.half_y = 128;
-        h->ev.on_state(h->ev.ud, i, &idle);
-    }
 }
 
 /* A packet of a link of the system's came here. */
@@ -1539,32 +1461,13 @@ static void system_data(host_t *h, unsigned handle, long now)
         if (h->sys_link[i].seen < h->sys_link[k].seen) k = i;
     }
     h->sys_link[k].handle = handle;
-    h->sys_link[k].seen = now;
-    if (now < h->acl_since + T_ACL_SETTLED || now < h->acl_hold_until + T_ACL_SETTLED) {
-        log_show("sharing with the PS5's own link %#05x", handle);
-        return;
-    }
-    if (!yielding(h, now) && !stand_aside(h, T_LINK_YOUNG, ASIDE_LINK)) return;
-    if (h->yield_until < now + T_LINK_YOUNG) {
-        h->yield_until = now + T_LINK_YOUNG;
-        h->hci.ops->yield(h->hci.ctx, T_LINK_YOUNG);
-    }
-    log_show("the PS5 opens link %#05x: our controllers pause", handle);
-    h->acl_hold_at = 0;
-    hold_data(h, now + T_ACL_HOLD);
+    h->sys_link[k].since = h->sys_link[k].seen = now;
+    log_show("data of the PS5's own link %#05x came here", handle);
 }
 
-void host_system_has_pad(host_t *h)
-{
-    long now = now_ms();
-
-    if (now >= h->acl_hold_until) return;
-    log_show("the PS5 has its controller, ours go on");
-    if (h->acl_hold_until > now + T_ACL_ADDED) h->acl_hold_until = now + T_ACL_ADDED;
-}
-
-/* How many reads of data to keep. */
-static int data_reads(host_t *h, long now)
+/* How many reads of data to keep: all while a pad of ours is set up, few next to
+ * a connected one of the system's, so that both get enough of theirs. */
+static int data_reads(const host_t *h, long now)
 {
     int i, used = 0, linking = 0, shared = 0;
 
@@ -1572,22 +1475,10 @@ static int data_reads(host_t *h, long now)
         used |= h->links[i].used;
         linking |= h->links[i].used && !h->links[i].ready;
     }
-    if (!used) {
-        h->acl_since = h->acl_hold_at = 0;
-        return 0;
-    }
-    if (!h->acl_since) h->acl_since = now;
-    if (h->acl_hold_at && now >= h->acl_hold_at) {
-        h->acl_hold_at = 0;
-        if (yielding(h, now)) {
-            log_show("the controller should call the PS5 again now: ours pause");
-            hold_data(h, now + T_CALL_HOLD);
-        }
-    }
-    if (now < h->acl_hold_until) return 0;
-    if (linking) return HOST_ACL_READS;
-    for (i = 0; i < 4; i++) shared |= h->sys_link[i].seen && now - h->sys_link[i].seen < T_ACL_KNOWN;
-    return yielding(h, now) ? ACL_READS_ASIDE : shared ? ACL_READS_SHARED : HOST_ACL_READS;
+    for (i = 0; i < 4; i++)
+        shared |= h->sys_link[i].seen && now - h->sys_link[i].seen < T_ACL_KNOWN &&
+                  h->sys_link[i].seen - h->sys_link[i].since > T_ACL_STEADY;
+    return !used ? 0 : shared && !linking ? ACL_READS_SHARED : HOST_ACL_READS;
 }
 
 /* Test versions: the system's events that were read here, never their contents
@@ -1815,6 +1706,16 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
                 break;
             }
             if (!r && !link_by_addr(h, ev + 2)) {
+                int k, linked = 0;
+                for (k = 0; k < HOST_MAX_PADS; k++) linked |= h->links[k].used;
+                if (linked && profile_class_is_gamepad((uint32_t)ev[8] | (uint32_t)ev[9] << 8 | (uint32_t)ev[10] << 16)) {
+                    memcpy(p, ev + 2, 6);
+                    p[6] = 0x0D;
+                    send_cmd(h, OP_REJECT_CONNECTION, p, 7);
+                    log_show("%s calls the PS5, next to controllers of ours: turned down", addr_str(ev + 2));
+                    if (h->ev.on_system) h->ev.on_system(h->ev.ud, SYSTEM_CALL_REFUSED);
+                    break;
+                }
                 if (rescue_wanted(h, ev + 2, ev + 8)) {
                     rescue_take(h, ev + 2);
                     break;
@@ -1836,10 +1737,9 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
                  * stand aside for a while, for the system to get the pad's
                  * next attempt (about 22 s later). Not while one of our pads
                  * is being linked; once the pause ends, the next call starts another. */
-                if (!yielding(h, now_ms()) && stand_aside(h, T_YIELD, ASIDE_CALL)) {
+                if (!yielding(h, now_ms()) && stand_aside(h, T_YIELD, SYSTEM_CALL_LEFT)) {
                     memcpy(h->left_addr, ev + 2, 6);
                     h->left_at = now_ms();
-                    h->acl_hold_at = h->left_at + T_CALL_AGAIN;
                     log_show("%s calls the PS5, not us: standing aside for %d s", addr_str(ev + 2), T_YIELD / 1000);
                 }
                 break;
@@ -2752,6 +2652,10 @@ void host_close(host_t *h)
     long deadline;
 
     if (!h) return;
+    if (!h->dead && yielding(h, now_ms())) {    /* else nothing could be put back below */
+        h->yield_until = 0;
+        h->hci.ops->yield(h->hci.ctx, 0);
+    }
     if (!h->dead) {                     /* AnyController: pads are switched off, not just let go */
         int waiting = 0;
         /* When nothing is going on the system reads the events, and got the

@@ -44,6 +44,7 @@
  * for ever: a game in progress is never disturbed. */
 #define GROUP_MS             60000
 #define GROUP_EVERY_MS       8000
+#define OFFER_MS             60000  /* the same after a DualSense was told to pair here */
 #define UNTOUCHED_MS         10000
 #define UNTOUCHED_MAX_MS     300000
 
@@ -99,6 +100,7 @@ static bool      failure_notified;
 static long      next_try_ms;
 static long      next_search_ms;
 static long      keen_until_ms;
+static long      offered_until_ms;
 
 typedef struct {
     bool      used;             /* a controller is connected in this slot */
@@ -436,20 +438,27 @@ static void on_system_pad_freed(void *ud)
     hooks.notify("The DualSense was stuck and should be free now. Press its PS button again");
 }
 
-static void on_aside(void *ud, host_aside why)
+/* A DualSense wants to connect and cannot: it can be paired here. */
+static void offer_pairing(void)
+{
+    static long said;
+    long now = now_ms();
+
+    offered_until_ms = now + OFFER_MS;
+    if (said && now - said < OFFER_MS)
+        return;
+    said = now;
+    hooks.notify("This DualSense cannot connect to the PS5 now. To use it here, hold its Create + PS buttons "
+                 "until it blinks fast");
+}
+
+static void on_system(void *ud, host_system_news what)
 {
     (void)ud;
-    switch (why) {
-    case ASIDE_CALL:
-        hooks.notify("A DualSense is calling the PS5. Wait 30 seconds: Bluetooth controllers pause for a moment");
-        break;
-    case ASIDE_PAIRING:
-        hooks.notify("Making room to pair a DualSense. Other controllers wait for a minute");
-        break;
-    case ASIDE_LINK:
-        hooks.notify("A DualSense is connecting. Bluetooth controllers pause for a moment");
-        break;
-    }
+    if (what == SYSTEM_CALL_REFUSED)
+        offer_pairing();
+    else if (what == SYSTEM_PAIRING)
+        hooks.notify("The PS5 is searching for controllers: AnyController waits for a minute");
 }
 
 /* Switches a controller off, both halves of a pair. */
@@ -537,8 +546,10 @@ static void read_console_log(long now)
         return;
     }
     while (console_log_next(devices, n, &news)) {
-        if (news.event == CONSOLE_ADDED)
-            host_system_has_pad(host);
+        if (news.event == CONSOLE_UNKNOWN) {
+            log_show("the PS5 does not know a Bluetooth controller that connected to it");
+            offer_pairing();
+        }
         for (int i = 0; i < n; i++) {
             Pad *p = &pads[slots[i]];
 
@@ -719,7 +730,7 @@ static void search(long now)
     if (!vpad_available() && !half)
         return;
 
-    bool group = connected && now - latest < GROUP_MS;
+    bool group = connected && (now - latest < GROUP_MS || now < offered_until_ms);
     if (connected && !group && (now - touched < UNTOUCHED_MS || now - touched > UNTOUCHED_MAX_MS))
         return;
 
@@ -752,7 +763,7 @@ static void begin_open(long delay_ms)
 
 static void try_open(void)
 {
-    host_events ev = { on_connect, on_state, on_disconnect, NULL, on_idle, on_system_pad_freed, on_aside };
+    host_events ev = { on_connect, on_state, on_disconnect, NULL, on_idle, on_system_pad_freed, on_system };
     hci_t hci;
 
     tries++;
@@ -819,13 +830,6 @@ void bt_wake(void)
     begin_open(0);
 }
 
-static bool room_asked;
-
-void bt_make_room(void)
-{
-    room_asked = true;
-}
-
 bool bt_poll(int wait_ms)
 {
     if (state == BT_OPENING && now_ms() >= next_try_ms)
@@ -833,8 +837,6 @@ bool bt_poll(int wait_ms)
     if (state != BT_OPEN)
         return false;
 
-    if (room_asked)
-        room_asked = !host_make_room(host);
     search(now_ms());
     host_poll(host, wait_ms);
     read_console_log(now_ms());

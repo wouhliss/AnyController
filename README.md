@@ -27,10 +27,11 @@ Use non-PlayStation controllers on a jailbroken PS5. AnyController is an ELF pay
 | Other XInput controllers and dongles, any brand | USB | Not tested yet |
 | Xbox One and Xbox Series controllers | USB cable | Not tested yet |
 | DualShock 4 | USB or Bluetooth | Not tested yet |
+| [Further DualSense controllers](#more-dualsense-controllers) | Bluetooth | Not tested yet |
 | Other HID gamepads | USB or Bluetooth | Not tested yet |
 | Xbox, 8BitDo and [others](https://github.com/andrescera/WhateverPad/blob/main/COMPATIBILITY.md) | Bluetooth | Not tested yet |
 
-The PS5's own controllers are never touched: DualSense, pads licensed for PlayStation, wheels and flight sticks.
+On USB, the PS5's own controllers are never touched: DualSense, pads licensed for PlayStation, wheels and flight sticks. Over Bluetooth, a DualSense is only used if you put it [in pairing mode](#more-dualsense-controllers).
 
 Up to 4 controllers can be connected at once. Each one becomes its own DualSense, so local co-op works alongside a real DualSense.
 
@@ -97,11 +98,14 @@ Joy-Con 2 and the Switch 2 Pro Controller connect over Bluetooth only; a cable j
 
 **Pairing one with the PS5 takes it off your Switch 2.** The controller remembers whose it is. To use it with the Switch 2 again, attach it to the console, or for the Pro Controller connect its cable. **Paired once, a button press reconnects it**, for 10 minutes after it was switched off, the payload was sent or the PS5 woke up. After that it is only noticed now and then, so it can take a few presses. It stays paired when the payload is sent again.
 
-### Pairing a new DualSense
+### More DualSense controllers
 
-A DualSense is paired with the PS5 as usual, by cable or from the PS5's settings. The PS5 has two Bluetooth radios in one chip. Its first DualSense seems to be on the one that AnyController leaves alone, further ones on the one that your other controllers use. So when AnyController notices such a DualSense, it stops searching for up to a minute, and your Bluetooth controllers pause for a few seconds while it connects. A message says so.
+The PS5's first DualSense seems to have a Bluetooth radio of its own. Further ones share the other radio with your Nintendo and other Bluetooth controllers, and the PS5 can't connect them while AnyController uses it. There are two ways:
 
-If a DualSense keeps blinking although AnyController is stopped, restart the console: the PS5 may believe that it is still connected. If it only fails while AnyController runs, disconnect the other Bluetooth controllers, connect the DualSense, then connect them again. **None of this has been confirmed on a console yet.**
+- **With AnyController:** hold Create + PS until the DualSense blinks fast. It is paired like any other controller, next to the others, and PS reconnects it. Sticks, buttons, triggers and the touchpad click work. Rumble, adaptive triggers, motion and touch gestures don't.
+- **As a normal DualSense, with everything:** stop AnyController and pair it as usual. If it keeps blinking or won't pair even by cable, the PS5 may believe that it is still connected: turn the console off completely (not rest mode), unplug it for half a minute, and try again before starting AnyController. It connects when no other Bluetooth controller does.
+
+A DualSense that was paired with AnyController goes back to the PS5 when you pair it by cable. To keep AnyController away from one, put its Bluetooth address in `/data/anycontroller/ban.txt`. **Pairing a DualSense with AnyController has not been confirmed on a console yet.**
 
 ### Test versions
 

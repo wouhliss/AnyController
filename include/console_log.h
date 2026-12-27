@@ -11,7 +11,7 @@
 typedef enum {
     CONSOLE_OWNER,      /* the device was given to `user`, 0: to nobody */
     CONSOLE_GONE,       /* the device was disconnected */
-    CONSOLE_ADDED,      /* one that is not in `devices` was connected */
+    CONSOLE_UNKNOWN,    /* the PS5 turned a Bluetooth controller down (device 0) */
 } ConsoleEvent;
 
 typedef struct {
@@ -20,7 +20,7 @@ typedef struct {
     int32_t      user;
 } ConsoleNews;
 
-/* Next news about one of `devices` (n of them) or a new one, or false if there is none now.
+/* Next news, about one of `devices` (n of them) if any, or false if there is none now.
  * Opens the log when it is needed. */
 bool console_log_next(const uint32_t *devices, int n, ConsoleNews *news);
 

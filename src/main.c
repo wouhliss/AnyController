@@ -355,11 +355,8 @@ static void service_usb(void)
     /* A little early, so a sleep of one interval never lands just before it. */
     next_us = now + POLL_INTERVAL_US - 500;
 
-    if (frame++ % SCAN_EVERY_N == 0) {
+    if (frame++ % SCAN_EVERY_N == 0)
         attach_new_controllers();
-        if (usb_dualsense_moved())
-            bt_make_room();
-    }
 
     for (int i = 0; i < MAX_CONTROLLERS; i++)
         if (controllers[i].state == CTRL_STATE_CONNECTED)
