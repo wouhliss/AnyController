@@ -27,7 +27,8 @@ typedef struct {
 bool console_log_next(const uint32_t *devices, int n, bool all, ConsoleNews *news);
 
 /* Test versions: everything the PS5 logs while it is read here also goes to this
- * file. Past 2 MB it becomes path.1 and a new one starts. NULL: no more. */
+ * file. The one before becomes path.1, and so does this one past 2 MB. NULL:
+ * no more. */
 void console_log_copy(const char *path);
 
 /* Lets the log go: others may be waiting to read it. */

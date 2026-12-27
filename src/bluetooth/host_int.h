@@ -104,7 +104,8 @@
 #define FRESH_LINK_TRIES    1   /* links dropped and made again in one search when the pad has no resources for a channel */
 #define T_FRESH_LINK     3000   /* between dropping such a link and calling again */
 #define T_EIR_WAIT     20000    /* a pad found with an empty answer: wait this long for a complete one before calling it */
-#define T_POWER_OFF      400    /* AnyController: a pad told to switch off gets this long to end the link itself */
+#define T_POWER_OFF      600    /* AnyController: a pad told to switch off gets this long to end the link itself */
+#define T_OFF_AGAIN      100    /* ... a Switch 2 pad is told again this often: it does not always do it */
 #define T_RESTORE        250    /* AnyController: kept for the chip's settings when the payload stops */
 #define T_OFF_LOST      2000    /* ... and its Disconnection Complete this long to arrive */
 #define T_FULL_READS     500    /* AnyController: all event reads are kept this long after a command */
@@ -272,6 +273,8 @@ typedef struct {
     int ready, disconnecting;
     long t_rx, t_asked;             /* AnyController: last input, last "still there?" */
     long off_at;                    /* AnyController: told to switch off then, 0 if not */
+    long off_again;             /* AnyController: when it was last told */
+    int  off_told;              /* ... and how often */
 
     unsigned char rx[1024];
     int rx_len, rx_need;

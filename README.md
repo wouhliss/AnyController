@@ -99,7 +99,7 @@ Joy-Con 2 and the Switch 2 Pro Controller connect over Bluetooth only; a cable j
 
 ### Test versions
 
-Versions such as `0.4.1-beta.1` show numbered `[debug …]` messages on the screen while a controller connects. When reporting a problem, a photo of the last few is enough. Every version also writes them to `/data/anycontroller/bluetooth.log`, which can be copied over FTP. Test versions also write everything the PS5 itself logs while a controller is connected to `/data/anycontroller/ps5.log`. That can include user names and what you were running, so look through it before you post it anywhere public.
+Versions such as `0.4.1-beta.1` show numbered `[debug …]` messages on the screen while a controller connects. When reporting a problem, a photo of the last few is enough. Every version also writes them to `/data/anycontroller/bluetooth.log`, which can be copied over FTP. Test versions also write everything the PS5 itself logs while a controller is connected to `/data/anycontroller/ps5.log` (`ps5.log.1` is the run before). That can include user names and what you were running, so look through it before you post it anywhere public.
 
 ### The DualSense blinking blue
 

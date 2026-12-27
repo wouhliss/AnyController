@@ -106,9 +106,15 @@ void console_log_copy(const char *path)
 {
     if (copy)
         fclose(copy);
-    copy = path ? fopen(path, "w") : NULL;
-    if (path && path != copy_path)
+    copy = NULL;
+    if (!path)
+        return;
+    if (path != copy_path)
         snprintf(copy_path, sizeof(copy_path), "%s", path);
+    char old[sizeof(copy_path) + 2];
+    snprintf(old, sizeof(old), "%s.1", copy_path);
+    rename(copy_path, old);         /* the last run's, or the first 2 MB */
+    copy = fopen(copy_path, "w");
 }
 
 static void copy_line(void)
@@ -121,9 +127,6 @@ static void copy_line(void)
     fprintf(copy, "[%8ld] %s\n", (long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000, line);
     fflush(copy);
     if (ftell(copy) >= COPY_MAX) {
-        char old[sizeof(copy_path) + 2];
-        snprintf(old, sizeof(old), "%s.1", copy_path);
-        rename(copy_path, old);
         console_log_copy(copy_path);
     }
 }
@@ -207,21 +210,20 @@ static bool names(const char *s, uint32_t id)
     return false;
 }
 
-/* What the PS5 may call the end of a controller. */
+/* The events that end a controller, word for word. A looser search does harm:
+ * the login manager also names the device in steps such as
+ * "[disconnectDeviceAfterLogout] resultJson = ...", which it goes through each
+ * time a user is picked. */
 static bool says_gone(const char *s)
 {
-    static const char *const words[] = {
-        "device_removed", "device_deleted", "disconnect event", "disconnectdevice",
-        "turnoff", "turn off", "turn_off", "poweroff", "power off", "power_off",
+    static const char *const events[] = {
+        "SCE_MBUS_EVENT_DEVICE_REMOVED", "SCE_MBUS_EVENT_DEVICE_DELETED",
+        "event=DEVICE_REMOVED", "event=DEVICE_DELETED", "eventType=DeviceRemoved ",
+        "eventId=2 REMOVED", "Receive device disconnect event",
     };
-    char low[sizeof(line)];
-    size_t n = 0;
 
-    for (; s[n]; n++)
-        low[n] = (char)tolower((unsigned char)s[n]);
-    low[n] = '\0';
-    for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); i++)
-        if (strstr(low, words[i]))
+    for (size_t i = 0; i < sizeof(events) / sizeof(events[0]); i++)
+        if (strstr(s, events[i]))
             return true;
     return false;
 }

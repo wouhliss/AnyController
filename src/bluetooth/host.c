@@ -2012,6 +2012,15 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
 
 /* ---- per-link state machine ---------------------------------------------- */
 
+/* AnyController: a Switch 2 pad that is still there is told again. One that is
+ * only cut off goes on calling, and connects itself again after a while. */
+static void off_again(host_t *h, link_t *l, long now)
+{
+    if (!l->le_s.ns2 || !l->off_at || l->disconnecting || now - l->off_again < T_OFF_AGAIN) return;
+    l->off_again = now;
+    if (ns2_power_off(h, l)) l->off_told++;
+}
+
 /* Advances one link from whatever has happened so far. Each step waits
  * first for the pad to take it, then takes it itself, so it works for pads
  * that drive their own reconnection and for those that wait to be asked. */
@@ -2034,8 +2043,11 @@ static void link_step(host_t *h, link_t *l, long now)
         if (!l->used) return;
     }
     if (l->off_at) {                    /* AnyController: see host_power_off() */
-        if (!l->disconnecting && now - l->off_at >= T_POWER_OFF)
+        off_again(h, l, now);
+        if (!l->disconnecting && now - l->off_at >= T_POWER_OFF) {
+            if (l->le_s.ns2) log_line("pad %s: did not switch off, told %d times", addr_str(l->addr), l->off_told);
             link_disconnect(h, l, "switched off");
+        }
         else if (l->disconnecting && now - l->off_at >= T_POWER_OFF + T_OFF_LOST) {
             /* The end of the link went to the system's driver. Kept, it would
              * make the pad's next call look like one still being set up. */
@@ -2552,7 +2564,8 @@ void host_power_off(host_t *h, int slot)
         /* The link is not ended at once: that could drop the command before
          * it is on the air. link_step() ends it if the pad does not. */
         log_line("pad %s: told to switch off", addr_str(l->addr));
-        l->off_at = now_ms();
+        l->off_at = l->off_again = now_ms();
+        l->off_told = 1;
         return;
     }
     link_disconnect(h, l, "switched off");
@@ -2865,8 +2878,11 @@ void host_close(host_t *h)
             waiting |= h->links[i].off_at != 0;
         }
         deadline = now_ms() + T_POWER_OFF;
-        while (waiting && !h->dead && now_ms() < wait_until(deadline)) {
+        while (waiting && !h->dead && now_ms() < deadline &&
+               !(stop_limit && now_ms() >= stop_limit - T_RESTORE)) {
             pump(h, 20);
+            for (i = 0; i < HOST_MAX_PADS; i++)
+                if (h->links[i].used) off_again(h, &h->links[i], now_ms());
             waiting = 0;
             for (i = 0; i < HOST_MAX_PADS; i++) waiting |= h->links[i].used && h->links[i].off_at != 0;
         }
