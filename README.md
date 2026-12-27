@@ -74,10 +74,10 @@ There is no pairing menu. While the PS5 is awake, AnyController looks for contro
 - **Several controllers:** pair them one after another, each within a minute of the last. Later on, put down the Bluetooth controllers already connected for 10 seconds first: searching slows them down, so it isn't done while someone is playing.
 - **Any controller in pairing mode nearby is picked up**, including one you meant to pair with something else.
 - **Pairings are kept**, also when the payload stops or is sent again. Press a button on a paired controller to connect it. After 10 minutes off it can take a few presses. If it still does not connect, or was paired with another console since, pair it again.
-- **Switching a controller off:** it is switched off when the payload stops and when the PS5 goes to rest mode. "Turn off" in the PS5 menu should do the same (not confirmed on a console yet). On a Switch Pro Controller you can also press the sync button once.
+- **Switching a controller off:** it is switched off when the payload stops and when the PS5 goes to rest mode. "Turn off" in the PS5 menu does the same. On a Switch Pro Controller you can also press the sync button once.
 - **Stopping the payload** (from Payload Manager, for example) switches the controllers off and shows "AnyController stopped". Sending it again replaces the running copy and only shows the start message.
 - **Turning Bluetooth off:** create an empty file `/data/anycontroller/no_bluetooth` and send the payload again. USB controllers keep working.
-- **Problems:** the log is `/data/anycontroller/bluetooth.log`. It contains your controllers' Bluetooth addresses.
+- **Problems:** the log is `/data/anycontroller/bluetooth.log` (`bluetooth.log.1` is the part before). Attach both when you report one. They contain your controllers' Bluetooth addresses.
 
 ### Joy-Cons
 
@@ -96,10 +96,6 @@ The Joy-Con charging grip only charges them: they connect over Bluetooth. The Ga
 Joy-Con 2 and the Switch 2 Pro Controller connect over Bluetooth only; a cable just charges them. Hold the sync button until the lights run. They pair, split and join like the first Joy-Cons, and a Joy-Con of each generation can be paired together. C is the touchpad click, or Create on a right Joy-Con 2 used alone. GL and GR do nothing.
 
 **Pairing one with the PS5 takes it off your Switch 2.** The controller remembers whose it is. To use it with the Switch 2 again, attach it to the console, or for the Pro Controller connect its cable. **Paired once, a button press reconnects it**, for 10 minutes after it was switched off, the payload was sent or the PS5 woke up. After that it is only noticed now and then, so it can take a few presses. It stays paired when the payload is sent again.
-
-### Test versions
-
-Versions such as `0.4.1-beta.1` show numbered `[debug …]` messages on the screen while a controller connects. When reporting a problem, a photo of the last few is enough. Every version also writes them to `/data/anycontroller/bluetooth.log`, which can be copied over FTP. Test versions also write everything the PS5 itself logs while a controller is connected to `/data/anycontroller/ps5.log` (`ps5.log.1` is the run before). That can include user names and what you were running, so look through it before you post it anywhere public.
 
 ### The DualSense blinking blue
 
@@ -148,11 +144,11 @@ On Windows, `build_ps5.sh` runs the same build from WSL.
 Every push to `main` is built, with the latest release of the PS5 payload SDK, by the [Build workflow](.github/workflows/build.yml), and the ELF is attached to the run as an artifact. To publish a release, bump the version in [`include/anycontroller.h`](include/anycontroller.h), commit, then push a matching tag:
 
 ```bash
-git tag v0.3.0
-git push origin v0.3.0
+git tag v0.5.0
+git push origin v0.5.0
 ```
 
-The [Release workflow](.github/workflows/release.yml) builds the payload and publishes a GitHub release with the ELF, checksums and Payload Manager metadata. It refuses to publish if the tag doesn't match the version in the header.
+The [Release workflow](.github/workflows/release.yml) builds the payload and publishes a GitHub release with the ELF, checksums and Payload Manager metadata. It refuses to publish if the tag doesn't match the version in the header. A version with a suffix, such as `v0.5.1-beta.1`, is published as a pre-release.
 
 ## How it works
 
@@ -174,12 +170,12 @@ Each controller type is a `ControllerDriver` (see [`include/controller.h`](inclu
 
 ## Debugging
 
-AnyController logs to the kernel log. With a klog server running on the console (port 3232), you'll see attach and detach events, per-5-second report counts and any errors:
+AnyController logs to the kernel log, and what Bluetooth does to `/data/anycontroller/bluetooth.log`. With a klog server running on the console (port 3232), you'll see attach and detach events, every on-screen message and any errors:
 
 ```
 [AnyController] usb 2.2: opened Switch Pro Controller (057e:2009)
 [AnyController] slot 0: Switch Pro Controller -> vpad handle=14877453
-[AnyController] slot 0: 751 reports/5s, 0 submit failures
+[AnyController] Switch Pro Controller connected as DualSense
 ```
 
 ## Not yet supported
@@ -194,6 +190,7 @@ AnyController logs to the kernel log. With a klog server running on the console 
 - [AnyPad PS5](https://codeberg.org/elmonomalva0/Any-Pad-ps5) by elmonomalvad0 and its fork [WhateverPad](https://github.com/andrescera/WhateverPad): the Bluetooth host
 - [switch2_controller_research](https://github.com/ndeadly/switch2_controller_research) by ndeadly: the Switch 2 controller protocol
 - [joy2con](https://github.com/jacc/joy2con) and [joycon2-dongle](https://github.com/MukiEX/joycon2-dongle): how to start Switch 2 controllers
+- [sbihaiko/any-pad](https://github.com/sbihaiko/any-pad) and PS5_DevLoop: how the PS5's log tells who uses which controller
 - [ps5-wireless-pads](https://github.com/AngelLopezTorres/ps5-wireless-pads) and PadBridge PS5: rest-mode handling
 - [ps5-payload-dev](https://github.com/ps5-payload-dev): the payload SDK, ELF loader and klog server
 - [dekuNukem/Nintendo_Switch_Reverse_Engineering](https://github.com/dekuNukem/Nintendo_Switch_Reverse_Engineering): Switch controller protocol

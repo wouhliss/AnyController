@@ -16,8 +16,6 @@
 typedef struct {
     /* On-screen notification, printf style. */
     void (*notify)(const char *fmt, ...);
-    /* The same for a debug line. False: not now. */
-    bool (*debug)(const char *text);
     /* Called whenever the Bluetooth host waits for the chip, so USB pads keep
      * being served. Must not call back into this layer. */
     void (*idle)(void);

@@ -29,32 +29,14 @@ const char *addr_str(const unsigned char *a)
     return s;
 }
 
-/* mask_conn is off by default: leaving Connection Request out is not proven
- * to hand the call to the system, and could keep a DualSense from reconnecting
- * (external audit, 9 Oct). It stays as a dialog-mode experiment. */
-tune_t g_tune = { 1, PS_PAIR_INTERVAL, PS_PAIR_WINDOW, 0, 8, 0, 0, HCI_PKT_MAX };
-
 static int reads_full(host_t *h);
 
-static void log_hex(const char *what, unsigned op, const unsigned char *p, int len)
-{
-    char hex[3 * 48 + 1];
-    int k;
-
-    for (k = 0; k < len && k < 48; k++) snprintf(hex + 3 * k, 4, "%02x ", p[k]);
-    hex[3 * k] = 0;
-    if (op) log_line("%s %04x: %s(len %d)", what, op, hex, len);
-    else log_line("%s: %s(len %d)", what, hex, len);
-}
-
-/* With fewer event reads kept while idle (dialog mode), a command opens them
- * all again for a while, so that its reply is read. */
+/* None are kept while idle: a command opens them all for a while, so that its
+ * reply is read. */
 static void reads_for(host_t *h, int n)
 {
     if (n == h->reads_now || !h->hci.ops->event_reads) return;
     h->hci.ops->event_reads(h->hci.ctx, n);
-    if (g_tune.trace)
-        log_line("usb: %d event reads kept (%s)", n, n >= HOST_EV_READS ? "all" : "idle: the rest left to the system");
     h->reads_now = n;
 }
 
@@ -64,17 +46,10 @@ int send_cmd(host_t *h, unsigned op, const void *p, int len)
         h->full_reads_until = now_ms() + T_FULL_READS;
         reads_for(h, HOST_EV_READS);
     }
-    if (g_tune.trace) {
-        unsigned char c[64];
-        int k = len < (int)sizeof c ? len : (int)sizeof c;
-        memcpy(c, p, (size_t)k);
-        if (op == OP_LINK_KEY_REPLY && k >= 22) memset(c + 6, 0, 16);   /* never a key in the log */
-        log_hex("trace cmd", op, c, len);
-    }
     return h->hci.ops->cmd(h->hci.ctx, op, p, len);
 }
 
-int slot_of(host_t *h, const link_t *l) { return (int)(l - h->links); }
+static int slot_of(host_t *h, const link_t *l) { return (int)(l - h->links); }
 
 link_t *link_by_addr(host_t *h, const unsigned char *a)
 {
@@ -165,12 +140,12 @@ void link_disconnect(host_t *h, link_t *l, const char *why)
     unsigned char p[3];
 
     if (!l->connected) {
-        log_show("%s: dropped (%s)", pad_label(l), why);
+        log_line("%s: dropped (%s)", pad_label(l), why);
         link_free(h, l);
         return;
     }
     if (l->disconnecting) return;
-    log_show("%s: disconnecting (%s)", pad_label(l), why);
+    log_line("%s: disconnecting (%s)", pad_label(l), why);
     put16(p, l->handle);
     p[2] = 0x13;                        /* remote user terminated */
     send_cmd(h, OP_DISCONNECT, p, 3);
@@ -240,7 +215,7 @@ static void db_load(host_t *h)
     h->ndb = 0;
     if (!f) return;
     if (fread(r, 1, 8, f) != 8 || memcmp(r, DB_MAGIC, 8) != 0) {
-        log_line("store: %s is not a WhateverPad PS5 store, ignored", h->db_path);
+        log_line("store: %s is not a store of paired pads, ignored", h->db_path);
         fclose(f);
         return;
     }
@@ -661,7 +636,7 @@ static int de_header(const unsigned char *p, int avail, int *type, int *clen)
 /* Walks an attribute list depth-first, flattening the sequences: the
  * Device ID's vendor (0x0201) and product (0x0202) are each an attribute
  * id followed by a 16-bit value. Returns 1 if both were found. */
-int sdp_find_ids(const unsigned char *p, int n, uint16_t *vid, uint16_t *pid)
+static int sdp_find_ids(const unsigned char *p, int n, uint16_t *vid, uint16_t *pid)
 {
     int i = 0, want = 0, got = 0;
 
@@ -963,18 +938,6 @@ static int send_output(host_t *h, link_t *l)
     return send_report(h, l, buf, n);
 }
 
-/* Tells a Classic pad to forget this host (HID "virtual cable unplug"):
- * otherwise it keeps calling this controller every time it is switched on,
- * even after being forgotten here, and the system answers in our place. */
-static void send_unplug(host_t *h, link_t *l)
-{
-    unsigned char b[1] = { HID_CONTROL_UNPLUG };
-
-    if (l->le || !l->connected || l->ctrl.st != CH_OPEN) return;
-    if (l2_send(h, l, l->ctrl.dcid, b, 1))
-        log_line("pad %s: told to forget this host", addr_str(l->addr));
-}
-
 static void on_hid(host_t *h, link_t *l, const chan *c, const unsigned char *d, int len)
 {
     if (len < 1) return;
@@ -1016,21 +979,13 @@ void link_input(host_t *h, link_t *l, const unsigned char *rep, int len)
 
 void link_ready(host_t *h, link_t *l)
 {
-    pad_info info;
-
     l->ready = 1;
     l->ssp_stage = 0;
     if (memcmp(h->last_call, l->addr, 6) == 0) {    /* the call worked: no extra tries left */
         h->repage_left = 0;
         h->repage_at = 0;
     }
-    memset(&info, 0, sizeof info);
-    info.vid = l->vid;
-    info.pid = l->pid;
-    info.profile = l->prof->name;
-    memcpy(info.addr, l->addr, 6);
-    (void)info;
-    log_show("%s: ready in slot %d, waiting for its input", pad_label(l), slot_of(h, l));
+    log_line("%s: ready in slot %d, waiting for its input", pad_label(l), slot_of(h, l));
 }
 
 /* The pad's virtual DualSense is created at its first input, not when its
@@ -1047,7 +1002,7 @@ static void announce(host_t *h, link_t *l, int report_id, int len)
     info.pid = l->pid;
     info.profile = l->prof->name;
     memcpy(info.addr, l->addr, 6);
-    log_show("%s: first input (report %#04x, %d bytes)", pad_label(l), report_id, len);
+    log_line("%s: first input (report %#04x, %d bytes)", pad_label(l), report_id, len);
     if (h->ev.on_connect) h->ev.on_connect(h->ev.ud, slot_of(h, l), &info);
 }
 
@@ -1152,10 +1107,7 @@ static void on_acl(host_t *h, const unsigned char *pkt, int len)
     pb = (int)(hdr >> 12) & 3;
     dlen = (int)le16(pkt + 2);
     l = link_by_handle(h, hdr);
-    if (!l) {
-        h->acl_others++;
-        return;
-    }
+    if (!l) return;
     if (4 + dlen > len) {               /* cut short; the start may do (AnyController) */
         if (l->le && pb != 1 && len >= 8 && len - 4 <= (int)sizeof l->rx) {
             memcpy(l->rx, pkt + 4, (size_t)(len - 4));
@@ -1429,11 +1381,7 @@ static void on_found(host_t *h, const unsigned char *rec, const unsigned char *e
 
     if (now_ms() >= h->pair_until) return;
     if (h->discovery_blocked || is_banned(h, rec)) return;          /* banned: not even looked at */
-    if (!profile_class_is_gamepad(cod)) {
-        if (h->auto_search) return;     /* the same TV, every few seconds */
-        log_line("inquiry: %s class %06x is not a gamepad, ignored", addr_str(rec), (unsigned)cod);
-        return;
-    }
+    if (!profile_class_is_gamepad(cod)) return;
     if (eir_device_id(eir, eir_len, &vid, &pid) && model_is_dualsense(vid, pid)) {
         static unsigned char last[6];
         static long last_at;
@@ -1470,7 +1418,7 @@ static void on_found(host_t *h, const unsigned char *rec, const unsigned char *e
     }
     if (h->defer_at && memcmp(h->defer_rec, rec, 6) == 0) h->defer_at = 0;
     if (!not_the_systems(h, rec)) memcpy(h->mine[h->n_mine++ % HOST_MINE], rec, 6);
-    log_show("found gamepad %s (class %06x) after %ld ms of search", addr_str(rec), (unsigned)cod,
+    log_line("found gamepad %s (class %06x) after %ld ms of search", addr_str(rec), (unsigned)cod,
              now_ms() - h->search_started);
     pair_with(h, rec);
     {
@@ -1481,34 +1429,19 @@ static void on_found(host_t *h, const unsigned char *rec, const unsigned char *e
 
 /* An unknown existing handle may belong to the system. Never sweep handles
  * to recover a refused connection: there is no proof of ownership here. */
-static void report_existing_link(host_t *h)
+static void report_existing_link(void)
 {
-    if (h->purge_at && now_ms() - h->purge_at < 60000) return;
-    h->purge_at = now_ms();
-    log_line("connection already exists: preserving unknown/system links; stop pairing and reconnect the target pad");
+    static long said;
+
+    if (said && now_ms() - said < 60000) return;
+    said = now_ms();
+    log_line("the chip has a connection to that pad already, the system's or one unknown: left alone");
 }
 
-/* Diagnostics only: while a pad is linking (connected or being paged, not yet
- * ready), the events that matter for connecting and pairing are written to the
- * log, a limited number of them per run, to see where a pairing stalls. */
-static void trace_linking(host_t *h, const unsigned char *ev, int len)
+static void stop_inquiry(host_t *h)
 {
-    static int budget = 300;
-    char hex[3 * 12 + 1];
-    int i, linking = 0, k;
-
-    if (budget <= 0) return;
-    switch (ev[0]) {
-    case 0x03: case 0x05: case 0x06: case 0x08: case 0x0E: case 0x0F: case 0x17:
-    case 0x18: case 0x31: case 0x32: case 0x33: case 0x36: break;
-    default: return;
-    }
-    for (i = 0; i < HOST_MAX_PADS; i++)
-        if (h->links[i].used && !h->links[i].ready) linking = 1;   /* pairing or reconnecting */
-    if (!linking) return;
-    budget--;
-    for (k = 0; k < len && k < 12; k++) snprintf(hex + 3 * k, 4, "%02x ", ev[k]);
-    log_line("link event: %s(len %d)", hex, len);
+    if (h->inquiring) send_cmd(h, OP_INQUIRY_CANCEL, NULL, 0);
+    h->inquiring = 0;
 }
 
 /* Validate only discovery events. A plausible header is not proof of
@@ -1658,37 +1591,16 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
     int i;
 
     if (len < 2) return;
-    if (g_tune.trace && ev[0] != 0x13) {
-        unsigned char c[64];
-        int k = len < (int)sizeof c ? len : (int)sizeof c;
-        memcpy(c, ev, (size_t)k);
-        if (ev[0] == 0x18 && k >= 24) memset(c + 8, 0, 16);            /* never a key in the log */
-        log_hex("trace ev", 0, c, len);
-    }
     if ((ev[0] == 0x02 || ev[0] == 0x22 || ev[0] == 0x2f) && !inquiry_valid(ev, len)) {
-        h->bad_inquiry++;
-        if (h->bad_inquiry <= 5 || (h->bad_inquiry & (h->bad_inquiry - 1)) == 0)
-            log_line("inquiry: malformed result ignored (event %#x, bytes %d, total %u)",
-                     ev[0], len, h->bad_inquiry);
         return;
     }
-    trace_linking(h, ev, len);
     switch (ev[0]) {
     case 0x01:  /* Inquiry Complete */
         if (len != 3) break;            /* a damaged event: not an end of inquiry */
-        if (!h->auto_search) log_line("inquiry: finished (status %#04x)", ev[2]);
-        /* Something is always in range (at home, a TV at least): a whole
-         * round with nothing heard means the radio is busy elsewhere. The
-         * page scan is looked at again at once instead of in a few seconds. */
-        if (h->inquiring && ev[2] == 0 && h->round_heard == 0 && !h->auto_search && now_ms() < h->pair_until) {
-            log_line("inquiry: nothing at all heard in a whole round: radio busy, or nothing in range (page scan checked again)");
-            h->ps_check_at = 0;
-        }
         h->inquiring = 0;
         break;
 
     case 0x02:  /* Inquiry Result: addr, scan mode, 2 reserved, class, clock */
-        h->round_heard++;
         for (i = 0; i < ev[2] && 3 + (i + 1) * 14 <= len; i++) {
             const unsigned char *r = ev + 3 + i * 14;
             unsigned char rec[14];
@@ -1701,12 +1613,10 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
         break;
 
     case 0x22:  /* Inquiry Result with RSSI */
-        h->round_heard++;
         for (i = 0; i < ev[2] && 3 + (i + 1) * 14 <= len; i++) on_found(h, ev + 3 + i * 14, NULL, 0);
         break;
 
     case 0x2F:  /* Extended Inquiry Result */
-        h->round_heard++;
         if (len >= 17) {
             log_eir(h, ev + 3, ev + 17, len - 17);
             on_found(h, ev + 3, ev + 17, len - 17);
@@ -1727,7 +1637,7 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
                 p[6] = 0x0D;            /* limited resources */
                 send_cmd(h, OP_REJECT_CONNECTION, p, 7);
                 if (!said || now_ms() - said > 20000)
-                    log_show("%s is calling, but is not paired any more: hold its sync button", addr_str(ev + 2));
+                    log_line("%s is calling, but is not paired any more: hold its sync button", addr_str(ev + 2));
                 said = now_ms();
                 break;
             }
@@ -1753,16 +1663,12 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
                  * stand aside for a while, for the system to get the pad's
                  * next attempt (about 22 s later). Not while one of our pads
                  * is being linked; once the pause ends, the next call starts another. */
-                /* Never while searching: the pause would blind the search for
-                 * the pad being paired. */
-                if (h->hci.ops->yield && (h->auto_search || now_ms() >= h->pair_until) && !h->pair_pending_s &&
-                    now_ms() - h->yield_at > T_YIELD) {
+                if (h->hci.ops->yield && now_ms() - h->yield_at > T_YIELD) {
                     int k, linking = 0;
                     for (k = 0; k < HOST_MAX_PADS; k++)
                         if (h->links[k].used && !h->links[k].ready) linking = 1;
                     if (!linking) {
-                        if (h->inquiring) send_cmd(h, OP_INQUIRY_CANCEL, NULL, 0);
-                        h->inquiring = 0;
+                        stop_inquiry(h);
                         h->pair_until = now_ms();
                         memcpy(h->left_addr, ev + 2, 6);
                         h->left_at = now_ms();
@@ -1808,7 +1714,7 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
         }
         if (len < 13 || !(l = link_by_addr(h, ev + 5)) || l->connected) break;
         if (ev[2] != 0) {
-            log_show("%s: connection failed (status %#04x)", pad_label(l), ev[2]);
+            log_line("%s: connection failed (status %#04x)", pad_label(l), ev[2]);
             /* A pad found in this search that did not answer the page is not
              * given up on: it is called again, up to REPAGE_TRIES more times,
              * and the search is held open meanwhile. Found late and called
@@ -1828,7 +1734,7 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
         l->connected = 1;
         l->handle = le16(ev + 3) & 0x0FFF;
         l->t_conn = now_ms();
-        log_show("%s: connected, starting it", pad_label(l));
+        log_line("%s: connected, starting it", pad_label(l));
         break;
 
     case 0x05:  /* Disconnection Complete: status, handle, reason */
@@ -1837,7 +1743,7 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
             if (ev[2] == 0) ghost_note(h, le16(ev + 3) & 0x0FFF);
             break;
         }
-        log_show("%s: disconnected (reason %#04x)", pad_label(l), ev[5]);
+        log_line("%s: disconnected (reason %#04x)", pad_label(l), ev[5]);
         link_free(h, l);
         h->own_gone[(h->own_gone_next - 1) & 3] = 0;    /* its end has been read */
         break;
@@ -1903,7 +1809,7 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
 
     case 0x0F:  /* Command Status: status, credits, opcode */
         if (len >= 6 && le16(ev + 4) == OP_INQUIRY) {
-            if (!h->auto_search || ev[2]) log_line("inquiry: controller answered status %#04x", ev[2]);
+            if (ev[2]) log_line("inquiry: controller answered status %#04x", ev[2]);
             if (ev[2] == 0x0C) {
                 /* Command disallowed: an inquiry is already running, probably one
                  * an earlier run left on the chip. Stop it and wait for its end
@@ -1920,7 +1826,7 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
             break;
         }
         if (len < 6 || ev[2] == 0) break;
-        if (le16(ev + 4) == OP_CREATE_CONNECTION && ev[2] == 0x0B) report_existing_link(h);
+        if (le16(ev + 4) == OP_CREATE_CONNECTION && ev[2] == 0x0B) report_existing_link();
         if (le16(ev + 4) == OP_CREATE_CONNECTION || le16(ev + 4) == 0x200D) {
             int want_le = le16(ev + 4) == 0x200D;
             for (i = 0; i < HOST_MAX_PADS; i++) {
@@ -2275,15 +2181,11 @@ static int reads_full(host_t *h)
 static void start_inquiry(host_t *h)
 {
     /* General inquiry, ~10 s, unlimited responses. */
-    unsigned char inq[5] = { 0x33, 0x8B, 0x9E, 0x08, 0x00 };
-
-    inq[3] = (unsigned char)g_tune.inq_len;
+    static const unsigned char inq[5] = { 0x33, 0x8B, 0x9E, INQUIRY_LEN, 0x00 };
 
     if (send_cmd(h, OP_INQUIRY, inq, 5)) {
-        h->round_heard = 0;
         h->inquiring = 1;
         h->inq_started = now_ms();
-        if (!h->auto_search) log_line("inquiry: started");
     } else {
         static int fails;
         if (fails++ < 5) log_line("inquiry: the command could not be sent");
@@ -2310,19 +2212,16 @@ static int chip_is_marvell(const host_t *h)
 
 static void page_scan_for_pairing(host_t *h)
 {
-    unsigned char light[4];
+    static const unsigned char light[4] = {
+        PS_PAIR_INTERVAL & 0xFF, PS_PAIR_INTERVAL >> 8, PS_PAIR_WINDOW & 0xFF, PS_PAIR_WINDOW >> 8,
+    };
     unsigned iv, win;
 
-    if (!g_tune.ps_light || chip_is_marvell(h)) return;
-    light[0] = (unsigned char)g_tune.ps_iv;
-    light[1] = (unsigned char)(g_tune.ps_iv >> 8);
-    light[2] = (unsigned char)g_tune.ps_win;
-    light[3] = (unsigned char)(g_tune.ps_win >> 8);
+    if (chip_is_marvell(h)) return;
     if (!hci_sync(h, OP_READ_PAGE_SCAN_ACT, NULL, 0) || h->cc_len < 10) return;
     iv = le16(h->cc + 6);
     win = le16(h->cc + 8);
     if (win * 8 <= iv) return;          /* light already: the radio is free enough */
-    if (iv == g_tune.ps_iv && win == g_tune.ps_win) return;
     if (!h->ps_saved) {
         h->ps_saved = 1;
         h->ps_orig_iv = iv;
@@ -2331,12 +2230,11 @@ static void page_scan_for_pairing(host_t *h)
     if (!hci_sync(h, OP_WRITE_PAGE_SCAN_ACT, light, 4)) return;
     h->ps_restore_tries = 0;
     h->ps_restore_at = 0;
-    h->ps_set_iv = g_tune.ps_iv;
-    h->ps_set_win = g_tune.ps_win;
-    h->ps_lightened++;
-    if (h->ps_lightened <= 5 || (h->ps_lightened & (h->ps_lightened - 1)) == 0)
-        log_line("radio: the system listens for calls %u slots of every %u; lightened to %u of %u while pairing (%d)",
-                 win, iv, g_tune.ps_win, g_tune.ps_iv, h->ps_lightened);
+    h->ps_set_iv = PS_PAIR_INTERVAL;
+    h->ps_set_win = PS_PAIR_WINDOW;
+    if (!h->ps_lightened++)
+        log_line("radio: the system listens for calls %u slots of every %u; lightened to %u of %u",
+                 win, iv, PS_PAIR_WINDOW, PS_PAIR_INTERVAL);
 }
 
 /* Puts back the system's page scan, unless the system changed it meanwhile. */
@@ -2380,25 +2278,9 @@ static int pairing_busy(const host_t *h, long now)
 {
     int i;
 
-    if (now < h->pair_until || h->repage_at || (h->defer_at && !h->auto_search)) return 1;
+    if (now < h->pair_until || h->repage_at) return 1;
     for (i = 0; i < HOST_MAX_PADS; i++)
-        if (h->links[i].used && h->links[i].pairing && !h->links[i].ready) return 1;
-    return 0;
-}
-
-/* The radio is kept light while pairing and while pads of ours are connected:
- * with the system's heavy page scan, a connected pad gets few slots left and
- * lags (console, 9 Oct: the DS4 lagged badly until the page scan was made
- * light again, then went fine). */
-static int radio_wanted(const host_t *h, long now)
-{
-    int i;
-
-    /* Kept light for good while searches repeat, rather than changed and
-     * changed back around each one. */
-    if (h->auto_search || pairing_busy(h, now)) return 1;
-    for (i = 0; i < HOST_MAX_PADS; i++)
-        if (h->links[i].used && h->links[i].ready) return 1;
+        if (h->links[i].used && (h->links[i].off_at || (h->links[i].pairing && !h->links[i].ready))) return 1;
     return 0;
 }
 
@@ -2430,7 +2312,6 @@ int host_search(host_t *h, int ms)
 {
     long now = now_ms();
 
-    h->auto_search = 1;
     if (h->dead || h->rescue || pairing_busy(h, now) || yielding(h, now)) return 0;
     h->collision_blocked = 0;
     h->turned_down = 0;
@@ -2450,8 +2331,8 @@ void host_poll(host_t *h, int timeout_ms)
 
     pump(h, timeout_ms);
     now = now_ms();
-    /* Event reads: all of them while pairing or waiting for a reply; while
-     * idle, as many as the dialog mode says (all, unless changed). */
+    /* Event reads: all of them while pairing or waiting for a reply, none
+     * while idle. */
     if (!h->dead) {
         int used = 0;
         if (h->rescue && now - h->rescue_at > T_RESCUE) {
@@ -2459,29 +2340,27 @@ void host_poll(host_t *h, int timeout_ms)
             h->rescue = 0;
         }
         if (reads_wanted(h, now)) reads_full(h);
-        else reads_for(h, g_tune.idle_reads);
+        else reads_for(h, 0);
         for (i = 0; i < HOST_MAX_PADS; i++) used |= h->links[i].used;
         if (h->hci.ops->acl_reads) h->hci.ops->acl_reads(h->hci.ctx, used ? HOST_ACL_READS : 0);
         now = now_ms();
     }
-    /* First of all, so that what follows sees any event its replies brought. */
-    if (!h->dead && !yielding(h, now)) {
-        if (radio_wanted(h, now)) {
-            if (now >= h->ps_check_at) {
-                h->ps_check_at = now + (pairing_busy(h, now) ? T_PS_CHECK : T_PS_CHECK_IDLE);
-                page_scan_for_pairing(h);
-            }
-        } else {
-            h->ps_check_at = 0;
-            if (h->ps_saved) page_scan_restore(h);
-        }
+    /* The radio is kept light for as long as Bluetooth is open, rather than
+     * changed back and forth around each search: with the system's heavy page
+     * scan a connected pad gets few slots, and lags. First of all, so that what
+     * follows sees any event its replies brought. */
+    if (!h->dead && !yielding(h, now) && now >= h->ps_check_at) {
+        h->ps_check_at = now + (pairing_busy(h, now) ? T_PS_CHECK : T_PS_CHECK_IDLE);
+        page_scan_for_pairing(h);
         now = now_ms();
     }
     for (i = 0; i < HOST_MAX_PADS; i++) {
         if (!h->links[i].used) continue;
         link_step(h, &h->links[i], now);
-        if (h->links[i].used && h->links[i].pairing && !h->links[i].ready &&
-            !h->links[i].le) linking = 1;
+        /* An inquiry takes the air from a pad being started, and from the
+         * command that switches one off. */
+        if (h->links[i].used && (h->links[i].off_at || (!h->links[i].ready &&
+            (h->links[i].le ? h->links[i].connected : h->links[i].pairing)))) linking = 1;
     }
     le_poll(h, now);
 
@@ -2507,19 +2386,12 @@ void host_poll(host_t *h, int timeout_ms)
         h->probes = 0;
     }
 
-    /* Keep searching through the pairing window, one pad at a time. */
-    /* The end-of-inquiry event can be lost on the way (another reader of the
+    /* Keep searching through the pairing window, one pad at a time.
+     * The end-of-inquiry event can be lost on the way (another reader of the
      * chip's events takes a piece of it): an inquiry lasts about 10 s, so one
      * that has gone on for 14 s is over, and the search must carry on. */
-    if (h->inquiring && now - h->inq_started > (long)g_tune.inq_len * 1280 + 4000) {
-        send_cmd(h, OP_INQUIRY_CANCEL, NULL, 0);
-        h->inquiring = 0;
-    }
-    if (h->defer_at && now >= h->pair_until && !h->auto_search) {
-        log_line("inquiry: pending candidate expired with the search window");
-        h->defer_at = 0;
-    } else if (h->defer_at && !linking &&
-               ((!h->auto_search && now >= h->pair_until - 1000) || now - h->defer_at >= T_EIR_WAIT)) {
+    if (h->inquiring && now - h->inq_started > (long)INQUIRY_LEN * 1280 + 4000) stop_inquiry(h);
+    if (h->defer_at && !linking && now - h->defer_at >= T_EIR_WAIT) {
         unsigned char rec[14];
         memcpy(rec, h->defer_rec, sizeof rec);
         h->defer_at = 0;
@@ -2544,73 +2416,8 @@ void host_poll(host_t *h, int timeout_ms)
             if (h->links[i].used && h->links[i].pairing && !h->links[i].ready &&
                 !h->links[i].le) linking = 1;
     }
-    if (h->pair_pending_s && now >= h->pair_wait_until) {
-        int s = h->pair_pending_s;
-        h->pair_pending_s = 0;
-        log_line("pairing: the pause for the system is over");
-        host_pair(h, s);
-    }
     if (now < h->pair_until && !h->inquiring && !linking && !h->repage_at) start_inquiry(h);
-    if (now >= h->pair_until && h->inquiring) {
-        send_cmd(h, OP_INQUIRY_CANCEL, NULL, 0);
-        h->inquiring = 0;
-    }
-}
-
-int host_pair(host_t *h, int seconds)
-{
-    long now = now_ms();
-
-    /* A fresh request or cancellation must not inherit an old candidate. */
-    h->defer_at = 0;
-    h->collision_blocked = 0;
-    h->turned_down = 0;
-    h->fresh_left = FRESH_LINK_TRIES;
-    h->reject_pending = 0;
-    if (seconds <= 0) {
-        h->repage_at = 0;
-        h->repage_left = 0;
-        h->pair_pending_s = 0;
-        h->pair_until = now;
-        return 1;
-    }
-
-    /* During a pause for the system (see yield) our event reads are stopped:
-     * a search now would hear nothing until it ends and lose that part of
-     * its window. It waits, and then gets its whole window. The pause itself
-     * is kept: it protects the console's DualSense. */
-    if (h->yield_at && now - h->yield_at < T_YIELD) {
-        h->pair_pending_s = seconds;
-        h->pair_wait_until = h->yield_at + T_YIELD;
-        log_line("pairing: waits %ld s for the pause for the system to end, then searches for %d s",
-                 (h->pair_wait_until - now + 999) / 1000, seconds);
-        return 1;
-    }
-    h->pair_pending_s = 0;
-    h->pair_until = now + (long)seconds * 1000;
-    h->search_started = now;
-    log_line("pairing: searching for %d s", seconds);
-    return 1;
-}
-
-int host_pair_wait_left(const host_t *h)
-{
-    long left;
-
-    if (!h->pair_pending_s) return 0;
-    left = h->pair_wait_until - now_ms();
-    return left > 0 ? (int)((left + 999) / 1000) : 1;
-}
-
-int host_set_output(host_t *h, int slot, const pad_output *out)
-{
-    link_t *l;
-
-    if (slot < 0 || slot >= HOST_MAX_PADS) return 0;
-    l = &h->links[slot];
-    if (!l->used || !l->ready) return 0;
-    l->out = *out;
-    return send_output(h, l);
+    if (h->inquiring && (now >= h->pair_until || linking)) stop_inquiry(h);
 }
 
 void host_power_off(host_t *h, int slot)
@@ -2622,6 +2429,11 @@ void host_power_off(host_t *h, int slot)
     if (slot < 0 || slot >= HOST_MAX_PADS) return;
     l = &h->links[slot];
     if (!l->used || l->disconnecting || l->off_at) return;
+    /* The search for more pads takes the whole radio: while it went on, both
+     * Joy-Con 2 missed this command six times in a row. */
+    h->pair_until = now_ms();
+    stop_inquiry(h);
+    le_scan_stop(h);
     if (l->le) {                        /* it may go on advertising for a moment */
         memcpy(h->le_off[h->le_off_next].addr, l->addr, 6);
         h->le_off[h->le_off_next].until = now_ms() + T_LE_OFF;
@@ -2642,106 +2454,7 @@ void host_power_off(host_t *h, int slot)
     link_disconnect(h, l, "switched off");
 }
 
-int host_connected(const host_t *h, int slot)
-{
-    return slot >= 0 && slot < HOST_MAX_PADS && h->links[slot].used && h->links[slot].ready;
-}
-
-int host_paired_count(const host_t *h) { return h->ndb; }
-
 int host_transport_lost(const host_t *h) { return h->dead; }
-
-/* Seconds left of the pause for the system (a call that was not ours,
- * usually the DualSense coming back), 0 if none. */
-int host_pause_left(const host_t *h)
-{
-    long left;
-
-    if (!h->yield_at) return 0;
-    left = T_YIELD - (now_ms() - h->yield_at);
-    return left > 0 ? (int)((left + 999) / 1000) : 0;
-}
-
-int host_pairing_left(const host_t *h)
-{
-    long left = h->pair_until - now_ms();
-    return left > 0 ? (int)((left + 999) / 1000) : 0;
-}
-
-/* The address a link's pad is stored under: its identity, for LE pads
- * behind private addresses. */
-static const unsigned char *link_identity(const link_t *l)
-{
-    static const unsigned char zero[6];
-    if (l->le && memcmp(l->le_s.id_addr, zero, 6) != 0) return l->le_s.id_addr;
-    return l->addr;
-}
-
-int host_paired_get(const host_t *h, int i, host_paired_info *out)
-{
-    const db_rec *d;
-    int k;
-
-    if (i < 0 || i >= h->ndb) return 0;
-    d = &h->db[i];
-    memset(out, 0, sizeof *out);
-    memcpy(out->addr, d->addr, 6);
-    out->vid = d->vid;
-    out->pid = d->pid;
-    out->le = d->le;
-    for (k = 0; k < HOST_MAX_PADS; k++) {
-        const link_t *l = &h->links[k];
-        if (l->used && l->ready && memcmp(link_identity(l), d->addr, 6) == 0) out->connected = 1;
-    }
-    return 1;
-}
-
-int host_pad_get(const host_t *h, int slot, pad_info *info, pad_state *st)
-{
-    const link_t *l;
-
-    if (slot < 0 || slot >= HOST_MAX_PADS) return 0;
-    l = &h->links[slot];
-    if (!l->used || !l->ready) return 0;
-    memset(info, 0, sizeof *info);
-    info->vid = l->vid;
-    info->pid = l->pid;
-    info->profile = l->prof ? l->prof->name : "";
-    memcpy(info->addr, link_identity(l), 6);
-    *st = l->st;
-    return 1;
-}
-
-int host_forget(host_t *h, const unsigned char addr[6])
-{
-    int k;
-
-    if (!db_find(h, addr)) return 0;
-    for (k = 0; k < HOST_MAX_PADS; k++) {
-        link_t *l = &h->links[k];
-        if (l->used && memcmp(link_identity(l), addr, 6) == 0) {
-            send_unplug(h, l);
-            link_disconnect(h, l, "forgotten from the web page");
-        }
-    }
-    db_forget(h, addr);
-    log_line("pad %s: forgotten", addr_str(addr));
-    return 1;
-}
-
-/* Forgets every paired pad: each session starts clean. Connected pads are
- * left alone (none are expected right after opening). */
-int host_forget_all(host_t *h)
-{
-    int n = h->ndb;
-
-    if (!n) return 0;
-    h->ndb = 0;
-    memset(h->db, 0, sizeof h->db);
-    db_save(h);
-    log_line("store: %d paired pad(s) forgotten, the session starts clean", n);
-    return n;
-}
 
 /* ---- controller setup ----------------------------------------------------- */
 
@@ -2763,59 +2476,7 @@ int hci_sync(host_t *h, unsigned op, const void *p, int plen)
         if (stop_limit && now_ms() >= stop_limit) return 0;
     }
     log_line("command %#06x: no reply", op);
-    if (!h->diag_done && h->hci.ops->diag) {
-        h->diag_done = 1;
-        h->hci.ops->diag(h->hci.ctx);
-    }
     return 0;
-}
-
-/* Diagnostics only: reads a setting of the controller (a read command, which
- * changes nothing) and writes its reply to the log, to compare the
- * controller as the system leaves it after a plain restart and after turning
- * Bluetooth off and on in the settings. */
-static void chip_read(host_t *h, const char *name, unsigned op, const void *p, int plen)
-{
-    char hex[3 * 40 + 1];
-    int i, n;
-
-    hci_sync(h, op, p, plen);
-    if (h->cc_op != op || h->cc_len < 6) {
-        log_line("chip: %s: no reply", name);
-        return;
-    }
-    n = h->cc_len - 6;
-    for (i = 0; i < n && i < 40; i++) snprintf(hex + 3 * i, 4, "%02x ", h->cc[6 + i]);
-    hex[3 * (i < 40 ? i : 40)] = 0;
-    log_line("chip: %s: status %#04x%s %s", name, h->cc[5], n > 40 ? " (first 40 bytes)" : "", hex);
-}
-
-static void chip_report(host_t *h)
-{
-    static const unsigned char page1[1] = { 1 };
-
-    chip_read(h, "version", 0x1001, NULL, 0);
-    chip_read(h, "features", 0x1003, NULL, 0);
-    chip_read(h, "scan enable", 0x0C19, NULL, 0);
-    chip_read(h, "page timeout", 0x0C17, NULL, 0);
-    chip_read(h, "connection accept timeout", 0x0C15, NULL, 0);
-    chip_read(h, "page scan activity", 0x0C1B, NULL, 0);
-    chip_read(h, "page scan type", 0x0C46, NULL, 0);
-    chip_read(h, "inquiry scan activity", 0x0C1D, NULL, 0);
-    chip_read(h, "inquiry scan type", 0x0C42, NULL, 0);
-    chip_read(h, "inquiry mode", 0x0C44, NULL, 0);
-    chip_read(h, "current IAC LAP", 0x0C39, NULL, 0);
-    chip_read(h, "inquiry response tx power", 0x0C58, NULL, 0);
-    chip_read(h, "class of device", 0x0C23, NULL, 0);
-    chip_read(h, "simple pairing mode", 0x0C55, NULL, 0);
-    chip_read(h, "AFH assessment mode", 0x0C48, NULL, 0);
-    chip_read(h, "default link policy", 0x080E, NULL, 0);
-    chip_read(h, "LE host support", 0x0C6C, NULL, 0);
-    chip_read(h, "local name", 0x0C14, NULL, 0);
-    chip_read(h, "extended inquiry response", 0x0C51, NULL, 0);
-    chip_read(h, "supported commands", 0x1002, NULL, 0);
-    chip_read(h, "buffer size", 0x1005, NULL, 0);
-    chip_read(h, "local extended features p1", 0x1004, page1, 1);
 }
 
 /* Prepares the controller, changing as little of it as it can. The
@@ -2831,30 +2492,21 @@ static void chip_report(host_t *h)
  *     changed it meanwhile. */
 static int setup(host_t *h)
 {
-    /* Connection Request (bit 3) is left out. WhateverPad never waits for calls:
-     * every pad of a session is called by WhateverPad. And a call that reached
-     * WhateverPad never reached the system: a DualSense switched off and on again
-     * calls the console, WhateverPad took the call and nobody answered it, and the
-     * DualSense stayed blinking blue (the pause for the system did not help:
-     * the logs show the call waiting for WhateverPad's reads at the end of every
-     * pause, 15 times in a row). */
-    unsigned char mask[8] = { 0xF7, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x3F };
+    /* Connection Request included. Leaving it out is not known to hand the call
+     * to the system, and could keep a DualSense from reconnecting. */
+    static const unsigned char mask[8] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x3F };
     static const unsigned char one[1] = { 1 };
     unsigned char scan[1];
 
     h->scan_orig = h->scan_set = -1;
     h->reads_now = HOST_EV_READS;
-    if (h->hci.ops->event_len) h->hci.ops->event_len(h->hci.ctx, g_tune.ev_len);
+    if (h->hci.ops->event_len) h->hci.ops->event_len(h->hci.ctx, HCI_PKT_MAX);
     if (!hci_sync(h, OP_READ_BUFFER_SIZE, NULL, 0) || h->cc_len < 13) return 0;
     h->acl_mtu = le16(h->cc + 6);
     h->br.credits = h->br.max = (int)le16(h->cc + 9);
     log_line("controller: %d ACL buffers of %u bytes", h->br.max, h->acl_mtu);
 
-    if (!g_tune.mask_conn) mask[0] = 0xFF;
     if (!hci_sync(h, OP_SET_EVENT_MASK, mask, 8)) return 0;
-    h->mask_set = 1;
-    if (g_tune.mask_conn)
-        log_line("controller: calls to the console left to the system (event mask without Connection Request)");
     if (!hci_sync(h, OP_READ_SSP_MODE, NULL, 0) || h->cc_len < 7 || h->cc[6] != 1) {
         if (!hci_sync(h, OP_WRITE_SSP_MODE, one, 1)) return 0;
         log_line("controller: Simple Pairing turned on");
@@ -2870,7 +2522,6 @@ static int setup(host_t *h)
 
     if (hci_sync(h, OP_READ_BD_ADDR, NULL, 0) && h->cc_len >= 12) memcpy(h->bdaddr, h->cc + 6, 6);
     log_line("controller address %s", addr_str(h->bdaddr));
-    if (g_tune.trace) chip_report(h);
     le_setup(h);
     return 1;
 }
@@ -2878,14 +2529,9 @@ static int setup(host_t *h)
 /* Puts back what setup() changed and nobody has changed since. */
 static void restore(host_t *h)
 {
-    /* The mask every earlier version left, with Connection Request. */
-    static const unsigned char mask_all[8] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x3F };
     unsigned char scan[1];
 
-    if (!yielding(h, now_ms())) {
-        page_scan_restore(h);
-        if (h->mask_set && hci_sync(h, OP_SET_EVENT_MASK, mask_all, 8)) h->mask_set = 0;
-    }
+    if (!yielding(h, now_ms())) page_scan_restore(h);
     le_shutdown(h);
     if (h->scan_set < 0) return;
     if (hci_sync(h, OP_READ_SCAN_ENABLE, NULL, 0) && h->cc_len >= 7 && h->cc[6] == h->scan_set) {
@@ -2971,78 +2617,10 @@ void host_close(host_t *h)
         if (!any || now_ms() >= deadline || (stop_limit && now_ms() >= stop_limit - T_RESTORE)) break;
         pump(h, 20);
     }
-    if (!h->dead && h->inquiring) send_cmd(h, OP_INQUIRY_CANCEL, NULL, 0);    /* leave no search running */
+    if (!h->dead) stop_inquiry(h);      /* leave no search running */
     if (!h->dead) restore(h);
     if (h->hci.ops->close) h->hci.ops->close(h->hci.ctx);
     free(h);
-}
-
-/* ---- dialog mode ------------------------------------------------------------ */
-
-int host_tune_set(host_t *h, const char *name, long v)
-{
-    if (strcmp(name, "ps_light") == 0 && (v == 0 || v == 1)) {
-        g_tune.ps_light = (int)v;
-        if (h && !v && !yielding(h, now_ms())) page_scan_restore(h);
-        if (h) h->ps_check_at = 0;
-    } else if (strcmp(name, "ps_iv") == 0 && v >= 0x12 && v <= 0x1000 && !(v & 1) && (unsigned)v >= g_tune.ps_win) {
-        g_tune.ps_iv = (unsigned)v;
-        if (h) h->ps_check_at = 0;
-    } else if (strcmp(name, "ps_win") == 0 && v >= 0x11 && v <= 0x1000 && (unsigned)v <= g_tune.ps_iv) {
-        g_tune.ps_win = (unsigned)v;
-        if (h) h->ps_check_at = 0;
-    } else if (strcmp(name, "mask_conn") == 0 && (v == 0 || v == 1)) {
-        unsigned char mask[8] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x3F };
-        if (v) mask[0] = 0xF7;
-        if (h && (h->dead || !hci_sync(h, OP_SET_EVENT_MASK, mask, 8))) {
-            log_line("dialog: mask_conn %ld not confirmed by the controller", v);
-            return 0;
-        }
-        g_tune.mask_conn = (int)v;
-        if (h) h->mask_set = 1;
-    } else if (strcmp(name, "inq_len") == 0 && v >= 1 && v <= 0x30) {
-        g_tune.inq_len = (int)v;
-    } else if (strcmp(name, "idle_reads") == 0 && v >= 0 && v <= HOST_EV_READS) {
-        g_tune.idle_reads = (int)v;
-    } else if (strcmp(name, "ev_len") == 0 && v >= 8 && v <= 1024) {
-        g_tune.ev_len = (int)v;
-        if (h && h->hci.ops->event_len) h->hci.ops->event_len(h->hci.ctx, (int)v);
-    } else if (strcmp(name, "trace") == 0 && (v == 0 || v == 1)) {
-        g_tune.trace = (int)v;
-    } else {
-        return 0;
-    }
-    log_line("dialog: %s set to %ld", name, v);
-    return 1;
-}
-
-int host_tune_json(char *out, int n)
-{
-    return snprintf(out, (size_t)n,
-                    "{\"ps_light\":%d,\"ps_iv\":%u,\"ps_win\":%u,\"mask_conn\":%d,\"inq_len\":%d,\"trace\":%d,\"idle_reads\":%d,"
-                    "\"ev_len\":%d}",
-                    g_tune.ps_light, g_tune.ps_iv, g_tune.ps_win, g_tune.mask_conn, g_tune.inq_len, g_tune.trace,
-                    g_tune.idle_reads, g_tune.ev_len);
-}
-
-int host_raw_cmd(host_t *h, unsigned op, const unsigned char *p, int plen, unsigned char *reply, int *rlen)
-{
-    long deadline = now_ms() + 2000;
-
-    *rlen = 0;
-    if (!h || h->dead || op == 0x0C03 || plen < 0 || plen > 255) return 0;     /* never a Reset */
-    log_hex("dialog: command", op, p, plen);
-    h->cc_op = 0;
-    if (!send_cmd(h, op, p, plen)) return 0;
-    while (h->cc_op != op && now_ms() < wait_until(deadline)) pump(h, 20);
-    if (h->cc_op != op || h->cc_len < 6) {
-        log_line("dialog: command %04x: no Command Complete (see the log for a Command Status)", op);
-        return 0;
-    }
-    *rlen = h->cc_len - 5;
-    memcpy(reply, h->cc + 5, (size_t)*rlen);
-    log_hex("dialog: reply", op, reply, *rlen);
-    return 1;
 }
 
 void host_set_player(host_t *h, int slot, int player)

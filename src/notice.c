@@ -66,14 +66,6 @@ void notice(const char *fmt, ...)
     notice_tick();
 }
 
-bool notice_debug(const char *text)
-{
-    if (waiting || !notice_quiet())
-        return false;
-    send_now(text);
-    return true;
-}
-
 void notice_last(const char *fmt, ...)
 {
     char text[200];

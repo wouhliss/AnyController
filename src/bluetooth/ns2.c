@@ -373,7 +373,7 @@ static void chars_found(host_t *h, link_t *l)
     le_link *e = &l->le_s;
 
     if (!e->ns2_input || !e->ns2_command || !e->ns2_reply)
-        log_show("%s: not every channel found, using the usual ones", pad_label(l));
+        log_line("%s: not every channel found, using the usual ones", pad_label(l));
     if (!e->ns2_input) e->ns2_input = H_INPUT;
     if (!e->ns2_command) e->ns2_command = H_COMMAND;
     if (!e->ns2_reply) e->ns2_reply = H_REPLY;
@@ -395,7 +395,7 @@ void ns2_response(host_t *h, link_t *l, const uint8_t *d, int n)
     if (n > e->ns2_long) e->ns2_long = n;
     /* The end of the list is an error too. */
     if (err && e->ns2_state != N_CHARS)
-        log_show("%s: request %#04x refused in step %d (error %#04x)", pad_label(l), d[1], e->ns2_state, d[4]);
+        log_line("%s: request %#04x refused in step %d (error %#04x)", pad_label(l), d[1], e->ns2_state, d[4]);
 
     switch (e->ns2_state) {
     case N_MTU:
@@ -474,7 +474,7 @@ static void on_reply(host_t *h, link_t *l, const uint8_t *d, int n)
             ns2_calibration(l->pctx.bytes, which > 1, cal + 2, 1);
         }
     } else if (i == C_PAIR_DONE) {
-        log_show("%s: paired with this PS5", pad_label(l));
+        log_line("%s: paired with this PS5", pad_label(l));
     }
     e->ns2_cmd++;
     next_command(h, l, now_ms());
@@ -489,7 +489,7 @@ void ns2_notification(host_t *h, link_t *l, uint16_t handle, const uint8_t *d, i
         on_reply(h, l, d, n);
     } else if ((handle == e->ns2_input || handle == e->ns2_own) && n > 0) {
         if (!e->ns2_reports++)
-            log_show("%s: INPUT ARRIVES (%d bytes, try %d, way %d)", pad_label(l), n, e->ns2_try + 1, e->ns2_way + 1);
+            log_line("%s: input arrives (%d bytes, try %d, way %d)", pad_label(l), n, e->ns2_try + 1, e->ns2_way + 1);
         if (!l->ready) return;                  /* its calibration may not be known */
         if (n > (int)sizeof rep - 1) n = (int)sizeof rep - 1;
         rep[0] = handle == e->ns2_input ? 0x05 : own_report(l);
@@ -497,7 +497,7 @@ void ns2_notification(host_t *h, link_t *l, uint16_t handle, const uint8_t *d, i
         link_input(h, l, rep, n + 1);
     } else if (!e->ns2_odd) {
         e->ns2_odd = handle;
-        log_show("%s: %d bytes from handle %#x, not expected", pad_label(l), n, handle);
+        log_line("%s: %d bytes from handle %#x, not expected", pad_label(l), n, handle);
     }
 }
 
@@ -525,12 +525,11 @@ int ns2_first_piece(host_t *h, link_t *l)
 static void mute(host_t *h, link_t *l, long now)
 {
     le_link *e = &l->le_s;
-    unsigned usb[3] = { 0, 0, 0 };
 
     e->ns2_t = now;
     switch (e->ns2_mutes++) {
     case 0:                             /* started again, with more commands */
-        log_show("%s: silent, starting it another way", pad_label(l));
+        log_line("%s: silent, starting it another way", pad_label(l));
         e->ns2_way = 1;
         e->ns2_cmd = C_AGAIN;
         go(h, l, N_COMMANDS);
@@ -545,11 +544,8 @@ static void mute(host_t *h, link_t *l, long now)
         go(h, l, N_CHECK);
         break;
     case 3:
-        if (h->hci.ops->acl_counts) h->hci.ops->acl_counts(h->hci.ctx, usb);
-        log_show("%s: NO INPUT, try %d: MTU %u, answers %d/%d, longest %d, switch %d, "
-                 "chip %u packets, %u cut, %u failed, %u for others",
-                 pad_label(l), e->ns2_try + 1, mtu_of[e->ns2_try], e->ns2_answers, e->ns2_sent, e->ns2_long,
-                 e->ns2_switch_is, usb[0], usb[1], usb[2], h->acl_others);
+        log_line("%s: no input, try %d: MTU %u, answers %d/%d, longest %d, switch %d", pad_label(l), e->ns2_try + 1,
+                 mtu_of[e->ns2_try], e->ns2_answers, e->ns2_sent, e->ns2_long, e->ns2_switch_is);
         e->ns2_buzz = 0;
         if (e->ns2_try + 1 < NS2_WAYS) {
             next_try(h, l->addr);
@@ -594,7 +590,7 @@ void ns2_step(host_t *h, link_t *l, long now)
         }
         /* None of them is vital: without its calibration or its pairing the
          * pad still plays. */
-        log_show("%s: no answer to command %#04x/%#04x, going on without it",
+        log_line("%s: no answer to command %#04x/%#04x, going on without it",
                  pad_label(l), e->ns2_wait[0], e->ns2_wait[1]);
         e->ns2_cmd++;
         next_command(h, l, now);
@@ -611,7 +607,7 @@ void ns2_step(host_t *h, link_t *l, long now)
             le_att_send(h, l, e->req, e->req_len);
             return;
         }
-        log_show("%s: step %d not answered", pad_label(l), e->ns2_state);
+        log_line("%s: step %d not answered", pad_label(l), e->ns2_state);
         if (!l->ready) link_disconnect(h, l, "GATT not answered");
         e->req_len = 0;
         e->ns2_t = now;

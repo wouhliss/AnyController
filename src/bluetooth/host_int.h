@@ -25,12 +25,9 @@
 #define OP_IO_CAP_REPLY         0x042B
 #define OP_USER_CONFIRM_REPLY   0x042C
 #define OP_SET_EVENT_MASK       0x0C01
-#define OP_WRITE_LOCAL_NAME     0x0C13
 #define OP_WRITE_SCAN_ENABLE    0x0C1A
 #define OP_READ_PAGE_SCAN_ACT   0x0C1B
 #define OP_WRITE_PAGE_SCAN_ACT  0x0C1C
-#define OP_WRITE_CLASS_OF_DEV   0x0C24
-#define OP_WRITE_INQUIRY_MODE   0x0C45
 #define OP_WRITE_SSP_MODE       0x0C56
 #define OP_READ_BUFFER_SIZE     0x1005
 #define OP_READ_BD_ADDR         0x1009
@@ -101,6 +98,7 @@
 #define T_REPAGE_WAIT     500   /* between a failed call and the next */
 #define PS_PAIR_INTERVAL 0x0800 /* page scan while pairing: every 1.28 s (R1)... */
 #define PS_PAIR_WINDOW   0x0012 /* ...for 11.25 ms, the system's own light window */
+#define INQUIRY_LEN         8   /* in units of 1.28 s */
 #define T_PS_CHECK       3000   /* while pairing, how often the page scan is looked at again */
 #define HOST_EV_READS      40   /* event reads the USB transport keeps (all of them) */
 #define T_PS_CHECK_IDLE  30000  /* with pads connected and no pairing, how often the page scan is looked at */
@@ -316,7 +314,6 @@ struct host {
     int discovery_blocked;          /* cannot safely remember another system pad */
     unsigned char collision_addr[6];
     int collision_blocked;          /* retry only on an explicit new search */
-    unsigned bad_inquiry;           /* malformed discovery events rejected */
     unsigned char mine[HOST_MINE][6];   /* AnyController: pads found by a search, so not the system's */
     int n_mine;
     db_rec db[DB_MAX];
@@ -346,14 +343,13 @@ struct host {
     int pin_addr_set;
     long le_rest_until;
     int le_irk_ok;
-    int le_scanning, le_scan_want;
+    int le_scanning;
     unsigned le_foreign;        /* AnyController: LE links that were there before us, by bit */
     int le_scan_pace;           /* AnyController: 1 all the time, 2 a tenth of it */
     long t_scan;
     link_t *dhkey_owner;            /* the link a DHKey is being made for */
 
     long pair_until;
-    long purge_at;                  /* when stale links were last cleared */
     long yield_at;                  /* when events were last left to the system */
     int inquiring;
     unsigned char defer_rec[14];    /* a pad found whose extended answer came empty (cut short) */
@@ -361,19 +357,14 @@ struct host {
     unsigned char last_call[14];    /* the answer the last call was made from */
     int repage_left, in_repage;     /* extra calls still allowed; the one being made is one of them */
     long repage_at;                 /* when the next extra call is due; 0: none */
-    int pair_pending_s;             /* «Pair» pressed during a pause for the system: search this long once it ends */
-    long pair_wait_until;           /* when that pause ends */
     long search_started;            /* when the current search really began (to time how long finding a pad takes) */
     long inq_started;               /* when the inquiry in progress began, for the watchdog */
     int dead;               /* the transport is gone */
-    int diag_done;          /* the transport's self-report was logged */
     int scan_orig, scan_set; /* page scan as found, and as we set it (-1: untouched) */
     int ps_saved;            /* page scan lightened for pairing: the system's value is below */
     unsigned ps_orig_iv, ps_orig_win;
     long ps_check_at;        /* when to look at the page scan again while pairing */
     int ps_lightened;        /* times it was lightened in this run */
-    int round_heard;         /* devices heard in the inquiry in progress */
-    int mask_set;            /* our event mask is on the controller */
     unsigned ps_set_iv, ps_set_win; /* the light page scan we wrote */
     long ps_restore_at;      /* putting it back failed: try again then */
     int reads_now;           /* event reads the transport keeps now */
@@ -387,7 +378,6 @@ struct host {
     int probes;
 
     /* AnyController: living beside the system's own controllers. */
-    int auto_search;            /* searches come in short bursts from host_search() */
     long away_since;            /* when a paired pad's link last ended; 0: none is away */
     unsigned own_gone[4];       /* handles of our links that ended, + 1 */
     long own_gone_at[4];
@@ -407,29 +397,15 @@ struct host {
     } le_off[HOST_MAX_PADS];
     int le_off_next;
     struct { unsigned char addr[6]; uint8_t used, n; } ns2_tries[HOST_MAX_PADS];    /* see ns2.c */
-    unsigned acl_others;        /* ACL packets read that were not for our links */
     link_t *asked;              /* the link a "still there?" question is about */
 };
 
-
-/* Dialog mode: settings that can be changed while WhateverPad runs (web /api/tune). */
-typedef struct {
-    int ps_light;               /* lighten the system's page scan while pairing */
-    unsigned ps_iv, ps_win;     /* the light page scan */
-    int mask_conn;              /* leave calls to the console (Connection Request) to the system */
-    int inq_len;                /* inquiry length, in units of 1.28 s */
-    int trace;                  /* write every HCI event and command to the log */
-    int idle_reads;             /* event reads kept while not pairing (all: 40) */
-    int ev_len;                 /* bytes asked of each event read (16: one packet, as always) */
-} tune_t;
-extern tune_t g_tune;
 
 /* ---- shared between host.c and le.c ---- */
 
 const char *addr_str(const unsigned char *a);
 int  send_cmd(host_t *h, unsigned op, const void *p, int len);
 int  hci_sync(host_t *h, unsigned op, const void *p, int plen);
-int  slot_of(host_t *h, const link_t *l);
 link_t *link_by_addr(host_t *h, const unsigned char *a);
 link_t *link_new(host_t *h, const unsigned char *addr);
 void link_free(host_t *h, link_t *l);
@@ -452,6 +428,7 @@ void le_on_encryption(host_t *h, link_t *l, int status, int on);
 void le_step(host_t *h, link_t *l, long now);
 void le_poll(host_t *h, long now);
 void le_shutdown(host_t *h);
+void le_scan_stop(host_t *h);
 void le_on_create_status(host_t *h, int status);
 int  le_send_report(host_t *h, link_t *l, const unsigned char *rep, int len);
 void le_att_send(host_t *h, link_t *l, const uint8_t *req, int n);

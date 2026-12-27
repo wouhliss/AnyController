@@ -21,7 +21,7 @@
 #include <unistd.h>
 
 #define STATE_DIR      "/data/anycontroller"
-#define PS5_LOG_PATH      STATE_DIR "/ps5.log"
+#define OLD_LOG_PATH   STATE_DIR "/ps5.log"    /* of the test versions before 0.5.0 */
 #define LOG_PATH       STATE_DIR "/bluetooth.log"
 #define DB_PATH        STATE_DIR "/pads.db"
 #define OFF_FLAG       STATE_DIR "/no_bluetooth"
@@ -74,6 +74,7 @@
  * had a user and is left without one for this long was switched off from the
  * PS5's menu, or its user signed out. */
 #define ORPHAN_MS         1500
+#define PS5_LOG_EVERY_MS  50
 
 /* Circle in the user picker switches a DualSense off, so it does the same
  * here: the PS5 gets this long to see the button first. */
@@ -119,8 +120,6 @@ typedef struct {
     int32_t   user;             /* PS5 user who plays with it, 0: not known yet */
     int       light;            /* player its lights show */
     long      repick_since;     /* - and + are held, -1: done */
-    int       sent_n;           /* sent() */
-    uint32_t  sent;
     bool      sure;             /* user is known, not supposed */
     long      orphan_ms;        /* the PS5 took its user away, 0: no */
     bool      gone;             /* the PS5 disconnected it */
@@ -128,7 +127,6 @@ typedef struct {
     long      picked_ms, cross_ms;  /* Cross: first and last time since the picker, 0: not yet */
     long      cancel_ms;        /* Circle in the picker, 0: no */
     uint32_t  held;             /* buttons of the last input */
-    bool      shown;            /* show_buttons(): a button is down */
 } Pad;
 
 static Pad pads[HOST_MAX_PADS];
@@ -158,11 +156,11 @@ static void give_vpad(int slot)
     p->gone = false;
     p->vpad = vpad_create(VPAD_DEFAULT_USER);
     if (!p->vpad) {
-        log_show("slot %d: the PS5 refused a virtual DualSense (errno %d)", slot, errno);
+        log_line("slot %d: the PS5 refused a virtual DualSense (errno %d)", slot, errno);
         hooks.notify("%s connected, but no DualSense slot is free", p->name);
         return;
     }
-    log_show("slot %d: virtual DualSense %d created for %s", slot, (int)p->vpad->handle, p->name);
+    log_line("slot %d: virtual DualSense %d created for %s", slot, (int)p->vpad->handle, p->name);
     hooks.notify("%s connected as DualSense (Bluetooth)", p->name);
 }
 
@@ -182,7 +180,7 @@ static void join(int a, int b)
     pads[a].alone = pads[b].alone = false;
     pads[a].waiting = pads[b].waiting = false;
     pads[a].gesture_since = pads[b].gesture_since = 0;
-    log_show("slots %d and %d: Joy-Cons joined", a, b);
+    log_line("slots %d and %d: Joy-Cons joined", a, b);
     if (!pads[owner].vpad)
         give_vpad(owner);
     hooks.notify("Joy-Con pair ready as one controller");
@@ -355,39 +353,10 @@ static void repick(int slot, uint32_t buttons, long now)
     } else if (!p->repick_since) {
         p->repick_since = now;
     } else if (p->repick_since > 0 && now - p->repick_since >= REPICK_MS) {
-        log_show("slot %d: asking again who is playing", slot);
+        log_line("slot %d: asking again who is playing", slot);
         take_vpad(slot);
         give_vpad(slot);
         p->repick_since = -1;
-    }
-}
-
-/* What the PS5 is given, for the log of test versions. */
-static void sent(int slot, uint32_t buttons, const NormalizedInput *in)
-{
-    Pad *p = &pads[slot];
-
-    if (!ANYCONTROLLER_DEBUG || buttons == p->sent || p->sent_n >= 40)
-        return;
-    p->sent = buttons;
-    p->sent_n++;
-    log_line("slot %d: to the PS5: buttons %#x, sticks %u,%u %u,%u, triggers %u %u", slot, (unsigned)buttons,
-             in->left_stick_x, in->left_stick_y, in->right_stick_x, in->right_stick_y,
-             in->l2_analog, in->r2_analog);
-}
-
-/* Test versions: the first buttons pressed on a pad, to see that they arrive. */
-static void show_buttons(int slot, const Pad *p)
-{
-    static int left[HOST_MAX_PADS];
-
-    if (!ANYCONTROLLER_DEBUG)
-        return;
-    if (!p->typed)
-        left[slot] = 3;
-    else if (left[slot] > 0 && p->state.buttons && !p->shown) {
-        left[slot]--;
-        log_show("slot %d: buttons %#x arrive", slot, (unsigned)p->state.buttons);
     }
 }
 
@@ -402,8 +371,6 @@ static void on_state(void *ud, int slot, const pad_state *st)
     if (!p->used)
         return;
     p->state = *st;
-    show_buttons(slot, p);
-    p->shown = st->buttons != 0;
     if (in_use(st))
         p->touched_ms = now;
     if (!p->typed)
@@ -428,12 +395,11 @@ static void on_state(void *ud, int slot, const pad_state *st)
     repick((int)(owner - pads), buttons, now);
     if (!owner->vpad)
         return;
-    sent((int)(owner - pads), buttons, &input);
     if (vpad_submit_input(owner->vpad, &input) == 0) {
         owner->refused_since = 0;
     } else if (!owner->refused_since) {
         owner->refused_since = now;
-        log_show("slot %d: the virtual DualSense refused input (errno %d)", slot, errno);
+        log_line("slot %d: the virtual DualSense refused input (errno %d)", slot, errno);
     }
 }
 
@@ -534,14 +500,16 @@ static bool told_by_ps5;        /* its log names the owners */
 
 static void read_console_log(long now)
 {
-    static int shown;
-    static char last_line[256];
     static const char *source;
     static bool told;
+    static long next_ms;
     uint32_t devices[HOST_MAX_PADS];
     int slots[HOST_MAX_PADS], n = 0;
     ConsoleNews news;
 
+    if (now < next_ms)
+        return;
+    next_ms = now + PS5_LOG_EVERY_MS;
     for (int i = 0; i < HOST_MAX_PADS; i++)
         if (pads[i].used && pads[i].vpad) {
             devices[n] = (uint32_t)pads[i].vpad->handle;
@@ -552,44 +520,34 @@ static void read_console_log(long now)
             console_log_close();
         return;
     }
-    while (console_log_next(devices, n, ANYCONTROLLER_DEBUG && shown < 1000, &news)) {
-        Pad *p = NULL;
-        int slot = -1;
+    while (console_log_next(devices, n, &news)) {
+        for (int i = 0; i < n; i++) {
+            Pad *p = &pads[slots[i]];
 
-        for (int i = 0; i < n; i++)
-            if (devices[i] == news.device) {
-                slot = slots[i];
-                p = &pads[slot];
+            if (devices[i] != news.device)
+                continue;
+            if (news.event == CONSOLE_GONE) {
+                p->gone = true;
+                continue;
             }
-        if (ANYCONTROLLER_DEBUG && shown < 1000 && strcmp(news.line, last_line) != 0) {
-            shown++;
-            snprintf(last_line, sizeof(last_line), "%s", news.line);
-            if (p)
-                log_line("PS5 on slot %d: %.230s", slot, news.line);
-            else
-                log_line("PS5: %.230s", news.line);
-        }
-        if (!p)
-            continue;
-        if (news.event == CONSOLE_GONE) {
-            p->gone = true;
-        } else if (news.event == CONSOLE_OWNER) {
             told_by_ps5 = true;
-            if (news.user)
+            if (news.user) {
                 p->orphan_ms = 0;
-            else if (p->user && !p->orphan_ms)
+                set_user(slots[i], news.user, true, "says the PS5");
+            } else if (p->user && !p->orphan_ms) {
                 p->orphan_ms = now;
-            if (news.user)
-                set_user(slot, news.user, true, "says the PS5");
+            }
         }
     }
+    if (!console_log_source())
+        told_by_ps5 = false;        /* back to working it out */
     if (!told || source != console_log_source()) {
         told = true;
         source = console_log_source();
         if (source)
             log_line("the PS5's log: %s", source);
         else
-            log_show("the PS5's log cannot be read: turning off from its menu goes unnoticed");
+            log_line("the PS5's log cannot be read: turning off from its menu goes unnoticed");
     }
 }
 
@@ -629,32 +587,29 @@ static int by_cross(long now, long within)
  * the payload did not survive it, this version does not ask again. */
 static bool first_question(Players *cur)
 {
-    char mine[32], seen[32] = "";
+    char seen[32] = "";
     FILE *f;
     bool ok;
 
-    snprintf(mine, sizeof(mine), "%d.%d.%d%s", ANYCONTROLLER_VERSION_MAJOR, ANYCONTROLLER_VERSION_MINOR,
-             ANYCONTROLLER_VERSION_PATCH, ANYCONTROLLER_VERSION_SUFFIX);
     f = fopen(PLAYERS_BUSY, "r");
     if (f) {
         if (!fgets(seen, sizeof(seen), f))
             seen[0] = '\0';
         fclose(f);
-        if (strcmp(seen, mine) == 0) {
-            log_show("player lights are off: asking the PS5 for its players failed before");
+        if (strcmp(seen, ANYCONTROLLER_VERSION) == 0) {
+            log_line("player lights are off: asking the PS5 for its players failed before");
             return false;
         }
     }
     f = fopen(PLAYERS_BUSY, "w");
     if (f) {
-        fputs(mine, f);
+        fputs(ANYCONTROLLER_VERSION, f);
         fclose(f);
     }
-    log_show("asking the PS5 for its players");
     ok = players_read(cur);
     unlink(PLAYERS_BUSY);
-    log_show("players: %#x %#x %#x %#x, in front %#x%s", (unsigned)cur->user[0], (unsigned)cur->user[1],
-             (unsigned)cur->user[2], (unsigned)cur->user[3], (unsigned)cur->front, ok ? "" : " (refused)");
+    if (!ok)
+        log_line("the PS5 does not say who its players are: no player lights");
     return ok;
 }
 
@@ -683,9 +638,6 @@ static void show_players(long now)
     }
     if (!players_read(&cur))
         return;
-    if (memcmp(&cur, &last, sizeof(cur)) != 0)
-        log_line("users: %#x %#x %#x %#x, in front %#x", (unsigned)cur.user[0], (unsigned)cur.user[1],
-                 (unsigned)cur.user[2], (unsigned)cur.user[3], (unsigned)cur.front);
     for (int i = 0; i < PLAYERS_MAX; i++)
         if (cur.user[i] && !player_number(&last, cur.user[i]))
             joined = cur.user[i];
@@ -721,7 +673,6 @@ static void show_players(long now)
             continue;
         p->light = player;
         host_set_player(host, i, player);
-        log_show("slot %d: lights show player %d", i, player);
     }
 }
 
@@ -793,7 +744,7 @@ static void try_open(void)
             state = BT_OPEN;
             next_search_ms = 0;
             keen_until_ms = now_ms() + SEARCH_KEEN_MS;
-            log_show("Bluetooth open, searching for controllers");
+            log_line("open, searching for controllers");
             if (hci.ops->missing_reads && hci.ops->missing_reads(hci.ctx) > 0)
                 hooks.notify("Another payload is using Bluetooth. Stop it if pairing fails");
             return;
@@ -804,7 +755,7 @@ static void try_open(void)
         next_try_ms = now_ms() + OPEN_RETRY_MS;
         return;
     }
-    log_show("Bluetooth does not answer after %d tries, trying again later", tries);
+    log_line("Bluetooth does not answer after %d tries, trying again later", tries);
     if (!failure_notified) {
         failure_notified = true;
         hooks.notify("Bluetooth does not answer. USB controllers still work");
@@ -814,22 +765,15 @@ static void try_open(void)
 
 /* ---- public -------------------------------------------------------------- */
 
-static int show_line(const char *line)
-{
-    return hooks.debug(line);
-}
-
 void bt_init(const BtHooks *h)
 {
     hooks = *h;
     mkdir(STATE_DIR, 0755);
     log_open(LOG_PATH);
-    log_line("=== AnyController %d.%d.%d%s ===", ANYCONTROLLER_VERSION_MAJOR,
-             ANYCONTROLLER_VERSION_MINOR, ANYCONTROLLER_VERSION_PATCH, ANYCONTROLLER_VERSION_SUFFIX);
-    if (ANYCONTROLLER_DEBUG) {
-        log_screen(show_line);
-        console_log_copy(PS5_LOG_PATH);
-    }
+    log_line("=== AnyController %s ===", ANYCONTROLLER_VERSION);
+    /* Test versions kept a copy of the PS5's log, user names included. */
+    unlink(OLD_LOG_PATH);
+    unlink(OLD_LOG_PATH ".1");
     disabled = access(OFF_FLAG, F_OK) == 0;
     if (disabled)
         log_line("%s exists: Bluetooth is not used", OFF_FLAG);
@@ -855,7 +799,6 @@ void bt_wake(void)
 
 bool bt_poll(int wait_ms)
 {
-    log_screen_tick();
     if (state == BT_OPENING && now_ms() >= next_try_ms)
         try_open();
     if (state != BT_OPEN)
@@ -877,9 +820,7 @@ bool bt_poll(int wait_ms)
 
 void bt_shutdown(void)
 {
-    log_screen(NULL);
     close_chip();
-    console_log_copy(NULL);
     log_line("stopped");
     log_close();
 }

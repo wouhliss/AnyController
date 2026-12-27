@@ -18,7 +18,7 @@
 static const ControllerDriver *driver_registry[MAX_DRIVERS];
 static int driver_count = 0;
 
-void controller_driver_register(const ControllerDriver *drv)
+static void add(const ControllerDriver *drv)
 {
     if (driver_count < MAX_DRIVERS)
         driver_registry[driver_count++] = drv;
@@ -46,11 +46,11 @@ const ControllerDriver *controller_driver_find_by_type(ControllerType type)
 void controller_drivers_init(void)
 {
     driver_count = 0;
-    controller_driver_register(switch_pro_get_driver());
+    add(switch_pro_get_driver());
     for (int i = 0; switch_online_get_driver(i); i++)
-        controller_driver_register(switch_online_get_driver(i));
-    controller_driver_register(xbox360_get_driver());
+        add(switch_online_get_driver(i));
+    add(xbox360_get_driver());
     /* No VID/PID of their own: matched by interface, see transport/usb.c */
-    controller_driver_register(xbox_one_get_driver());
-    controller_driver_register(usb_hid_get_driver());
+    add(xbox_one_get_driver());
+    add(usb_hid_get_driver());
 }

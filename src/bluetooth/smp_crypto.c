@@ -82,7 +82,7 @@ static void shift_left(const uint8_t in[16], uint8_t out[16])
     out[15] = (uint8_t)(in[15] << 1);
 }
 
-void aes_cmac(const uint8_t key[16], const uint8_t *msg, size_t len, uint8_t mac[16])
+static void aes_cmac(const uint8_t key[16], const uint8_t *msg, size_t len, uint8_t mac[16])
 {
     static const uint8_t zero[16];
     uint8_t l[16], k1[16], k2[16], x[16], last[16];

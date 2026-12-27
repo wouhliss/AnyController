@@ -101,10 +101,9 @@ typedef struct controller_driver {
 typedef struct controller {
     const ControllerDriver *driver;
     ControllerState         state;
-    TransportType           transport;
     int                     slot;        /* 0..MAX_CONTROLLERS-1 */
 
-    /* Transport handle (USB fd or BT socket) */
+    /* USB file descriptor */
     int                     fd;
 
     /* Latest parsed input */
@@ -115,9 +114,6 @@ typedef struct controller {
 } Controller;
 
 /* --- Driver registry --- */
-
-/* Register a driver. Called at startup. */
-void controller_driver_register(const ControllerDriver *drv);
 
 /* Find a driver by USB VID/PID */
 const ControllerDriver *controller_driver_find(uint16_t vid, uint16_t pid);

@@ -196,7 +196,7 @@ static void le_opened(host_t *h, link_t *l, unsigned handle)
     l->t_conn = now_ms();
     if (handle >= LE_HANDLE_FIRST && handle < LE_HANDLE_FIRST + LE_HANDLES)
         h->le_foreign &= ~(1u << (handle - LE_HANDLE_FIRST));
-    log_show("%s: connected, starting it", pad_label(l));
+    log_line("%s: connected, starting it", pad_label(l));
     if (l->le_s.ns2) {              /* its reports in one packet, if it can */
         uint8_t p[6];
         put16(p, l->handle);
@@ -439,7 +439,7 @@ void le_on_create_status(host_t *h, int status)
         h->le_rest_until = now_ms() + T_LE_REST;
         log_line("le pad %s: still refused; left alone for %d s", addr_str(l->addr), T_LE_REST / 1000);
     }
-    log_show("%s: connection refused by the chip (status %#04x)", pad_label(l), status);
+    log_line("%s: connection refused by the chip (status %#04x)", pad_label(l), status);
     link_free(h, l);
 }
 
@@ -508,7 +508,7 @@ static void on_advert(host_t *h, const uint8_t *r, int n)
         if (ns2 == 1) {
             static long said;
             if (!said || now_ms() - said > 30000)
-                log_show("Switch 2 controller %04x is calling another console: hold its sync button", ns2_pid);
+                log_line("Switch 2 controller %04x is calling another console: hold its sync button", ns2_pid);
             said = now_ms();
             if (known_pad(h, type, addr)) db_forget(h, addr);   /* no longer waited for */
             return;
@@ -519,7 +519,7 @@ static void on_advert(host_t *h, const uint8_t *r, int n)
         le_connect(h, type, addr, NULL, 1);
         if ((l = link_by_addr(h, addr)) != NULL) {
             ns2_begin(h, l, ns2_pid, ns2_sync);
-            log_show("%s: found (%s)", pad_label(l), ns2_sync ? "sync mode" : "calling this PS5");
+            log_line("%s: found (%s)", pad_label(l), ns2_sync ? "sync mode" : "calling this PS5");
         }
         return;
     }
@@ -531,7 +531,7 @@ static void on_advert(host_t *h, const uint8_t *r, int n)
         le_connect(h, type, addr, NULL, 1);
         if ((l = link_by_addr(h, addr)) != NULL) {
             ns2_begin(h, l, ns2_pid, 0);
-            log_show("%s: found (calling this PS5 only)", pad_label(l));
+            log_line("%s: found (calling this PS5 only)", pad_label(l));
         }
         return;
     }
@@ -544,6 +544,16 @@ static void on_advert(host_t *h, const uint8_t *r, int n)
         log_line("found LE gamepad %s", addr_str(addr));
         le_connect(h, type, addr, NULL, 0);
     }
+}
+
+/* For now: le_poll() starts it again once it is wanted. */
+void le_scan_stop(host_t *h)
+{
+    static const uint8_t off[2] = { 0, 0 };
+
+    if (!h->le_ok || !h->le_scanning) return;
+    send_cmd(h, OP_LE_SET_SCAN_ENABLE, off, 2);
+    h->le_scanning = 0;
 }
 
 void le_poll(host_t *h, long now)
@@ -565,7 +575,7 @@ void le_poll(host_t *h, long now)
         if (!linked) want = slow ? 2 : 1;
     }
     for (i = 0; i < HOST_MAX_PADS; i++)
-        if (h->links[i].used && h->links[i].le && !h->links[i].connected) want = 0;
+        if (h->links[i].used && ((h->links[i].le && !h->links[i].connected) || h->links[i].off_at)) want = 0;
     /* Nor while a Classic pad is being called or set up: the scan takes the
      * radio all the time, and the pad, in pairing mode for a short while,
      * would not hear the call (page timeout). */
@@ -609,7 +619,7 @@ void le_on_meta(host_t *h, const unsigned char *ev, int len)
         if (!l || !l->le || l->connected) break;
         if (ev[1] == 0x02 && l->le_s.retry_at) break;  /* the attempt we cancelled ended */
         if (ev[1] != 0) {
-            log_show("%s: connection failed (status %#04x)", pad_label(l), ev[1]);
+            log_line("%s: connection failed (status %#04x)", pad_label(l), ev[1]);
             link_free(h, l);
             break;
         }
@@ -1433,7 +1443,7 @@ void le_step(host_t *h, link_t *l, long now)
         }
         if (now - l->t_create > T_LE_CONNECT) {
             send_cmd(h, OP_LE_CREATE_CONN_CANCEL, NULL, 0);
-            log_show("%s: found but did not connect", pad_label(l));
+            log_line("%s: found but did not connect", pad_label(l));
             link_free(h, l);
         }
         return;

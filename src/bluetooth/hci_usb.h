@@ -19,10 +19,6 @@
 
 #include "hci.h"
 
-/* The chip's USB vendor id once opened (0x0E8D MediaTek, 0x1286 Marvell/NXP), 0 before. */
-int hci_usb_chip_vendor(void);
-/* "MediaTek (0e8d:3603)", "Marvell/NXP (1286:2059)", or "" before it is opened. */
-const char *hci_usb_chip_name(void);
 /* Opens the controller. Returns 0 on failure, with the reason logged. */
 int hci_usb_open(hci_t *out);
 

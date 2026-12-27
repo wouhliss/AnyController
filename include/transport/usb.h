@@ -2,7 +2,8 @@
  * USB transport — the PS5 exposes USB devices only through FreeBSD's ugen
  * driver (/dev/ugenB.A, /dev/usb/B.A.E). There is no uhid. Devices are
  * identified by VID/PID or, failing that, by the kind of interface they have
- * (XInput, Xbox One, HID gamepad), Sony's own HID driver is detached, and reports are read/written on the endpoint node.
+ * (XInput, Xbox One, HID gamepad), Sony's own HID driver is detached, and
+ * reports are read and written on the endpoint nodes.
  */
 
 #ifndef TRANSPORT_USB_H

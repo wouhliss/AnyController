@@ -1,6 +1,5 @@
 /*
  * AnyController — Use any gamepad on jailbroken PS5
- * Target: PS5 FW 13.60 (FreeBSD-based)
  */
 
 #ifndef ANYCONTROLLER_H
@@ -10,42 +9,31 @@
 #include <stdbool.h>
 
 #define ANYCONTROLLER_VERSION_MAJOR 0
-#define ANYCONTROLLER_VERSION_MINOR 4
-#define ANYCONTROLLER_VERSION_PATCH 1
-#define ANYCONTROLLER_VERSION_SUFFIX "-beta.12"  /* "" for a final version */
-
-/* 1: what happens to each controller is shown on the screen, step by step.
- * For test versions only. */
-#define ANYCONTROLLER_DEBUG 1
+#define ANYCONTROLLER_VERSION_MINOR 5
+#define ANYCONTROLLER_VERSION_PATCH 0
+#define ANYCONTROLLER_VERSION_SUFFIX ""     /* "-beta.1" and the like for test versions */
 
 #define POLL_INTERVAL_US  8333  /* ~120Hz */
 #define MAX_CONTROLLERS   4
 
+#define ANYCONTROLLER_TEXT_(x) #x
+#define ANYCONTROLLER_TEXT(x)  ANYCONTROLLER_TEXT_(x)
+#define ANYCONTROLLER_VERSION  ANYCONTROLLER_TEXT(ANYCONTROLLER_VERSION_MAJOR) "." \
+                               ANYCONTROLLER_TEXT(ANYCONTROLLER_VERSION_MINOR) "." \
+                               ANYCONTROLLER_TEXT(ANYCONTROLLER_VERSION_PATCH) ANYCONTROLLER_VERSION_SUFFIX
+
 typedef enum {
     CTRL_TYPE_UNKNOWN = 0,
     CTRL_TYPE_SWITCH_PRO,
-    CTRL_TYPE_SWITCH_JOYCON_L,
-    CTRL_TYPE_SWITCH_JOYCON_R,
-    CTRL_TYPE_SWITCH_JOYCON_DUAL,
     CTRL_TYPE_XBOX_ONE,
-    CTRL_TYPE_XBOX_SERIES,
     CTRL_TYPE_XBOX_360,
-    CTRL_TYPE_DS3,
-    CTRL_TYPE_DS4,
     CTRL_TYPE_GENERIC_HID,
 } ControllerType;
-
-typedef enum {
-    TRANSPORT_NONE = 0,
-    TRANSPORT_USB,
-    TRANSPORT_BLUETOOTH,
-} TransportType;
 
 typedef enum {
     CTRL_STATE_DISCONNECTED = 0,
     CTRL_STATE_CONNECTING,
     CTRL_STATE_CONNECTED,
-    CTRL_STATE_ERROR,
 } ControllerState;
 
 #endif /* ANYCONTROLLER_H */

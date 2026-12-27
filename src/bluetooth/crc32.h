@@ -3,9 +3,6 @@
 #define PH_CRC32_H
 
 #include <stdint.h>
-#include <stddef.h>
-
-uint32_t crc32_calc(const uint8_t *data, size_t len);
 
 /* Appends the CRC a Bluetooth output report carries: computed over the HID
  * header byte 0xA2 followed by the report (id first), stored little-endian

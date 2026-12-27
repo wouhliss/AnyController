@@ -300,7 +300,6 @@ static int try_open(const char *name, Controller *ctrl)
     slot->active     = true;
 
     ctrl->driver    = drv;
-    ctrl->transport = TRANSPORT_USB;
     ctrl->fd        = in_fd;
     ctrl->state     = CTRL_STATE_CONNECTING;
 

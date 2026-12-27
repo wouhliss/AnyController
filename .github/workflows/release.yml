@@ -30,16 +30,11 @@ jobs:
 
       - name: Check tag matches source version
         run: |
-          major=$(awk '/ANYCONTROLLER_VERSION_MAJOR/ {print $3}' include/anycontroller.h)
-          minor=$(awk '/ANYCONTROLLER_VERSION_MINOR/ {print $3}' include/anycontroller.h)
-          patch=$(awk '/ANYCONTROLLER_VERSION_PATCH/ {print $3}' include/anycontroller.h)
+          major=$(awk '/define ANYCONTROLLER_VERSION_MAJOR/ {print $3}' include/anycontroller.h)
+          minor=$(awk '/define ANYCONTROLLER_VERSION_MINOR/ {print $3}' include/anycontroller.h)
+          patch=$(awk '/define ANYCONTROLLER_VERSION_PATCH/ {print $3}' include/anycontroller.h)
           suffix=$(sed -n 's/.*ANYCONTROLLER_VERSION_SUFFIX *"\([^"]*\)".*/\1/p' include/anycontroller.h)
-          debug=$(awk '/define ANYCONTROLLER_DEBUG/ {print $3}' include/anycontroller.h)
           expected="v${major}.${minor}.${patch}${suffix}"
-          if [ -z "$suffix" ] && [ "$debug" != 0 ]; then
-            echo "::error::Debug messages are on: set ANYCONTROLLER_DEBUG to 0 for a final version"
-            exit 1
-          fi
           if [ "$TAG" != "$expected" ]; then
             echo "::error::Tag $TAG does not match include/anycontroller.h ($expected)"
             exit 1
@@ -103,7 +98,7 @@ jobs:
             anycontroller.elf.json
             SHA256SUMS
           body: |
-            ${{ contains(env.TAG, '-') && '**Test version.** It shows numbered debug messages on the screen while controllers connect.' || '' }}
+            ${{ contains(env.TAG, '-') && '**Test version.** It may have problems that the latest release does not.' || '' }}
 
             ## Install
 

@@ -5,8 +5,6 @@
  * as DualSense devices at the PS5 system level.
  */
 
-#include "bluetooth/log.h"
-#include "bluetooth/util.h"
 #include "../include/anycontroller.h"
 #include "../include/controller.h"
 #include "../include/notice.h"
@@ -15,6 +13,7 @@
 #include "../include/transport/bluetooth.h"
 #include "bluetooth/ps5_power.h"
 #include "bluetooth/suspend.h"
+#include "bluetooth/util.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,7 +36,7 @@
  * Up to 0.3.0 the loader's own name for every payload was kept. */
 #define PROCESS_NAME    "anycontroller.elf"
 #define OLD_NAME        "payload.elf"
-#define SCAN_EVERY_N    3   /* frames between USB rescans (~25ms) */
+#define SCAN_EVERY_N    12  /* frames between USB rescans (~100ms) */
 
 /* Stopping. Payload Manager asks with SIGTERM and kills the process 1.5 seconds
  * later, so everything has to be over by then: whatever goes on when the signal
@@ -144,26 +143,16 @@ static void take_over_previous_instance(void)
 #define RETRY_BACKOFF_US  2000000ULL
 #define RESUME_GRACE_US   3000000ULL
 #define KEEPALIVE_US      1000000ULL
-#define STATS_WINDOW_US   5000000ULL
-#define STALL_US          500000ULL
 
 typedef struct {
-    uint64_t last_report_us;
-    uint64_t last_keepalive_us;
-    uint64_t window_start_us;
+    uint64_t last_keepalive_us;   /* 0: just attached */
     uint64_t grace_deadline_us;   /* nonzero: USB gone, vpad kept until then */
-    unsigned reports;
-    unsigned total_reports;
-    unsigned submits_failed;
-    bool     stalled;
-    bool     ps_down;
-} SlotStats;
+    bool     refused;             /* the virtual pad took no input last time */
+} Slot;
 
-static SlotStats stats[MAX_CONTROLLERS];
+static Slot      slots[MAX_CONTROLLERS];
 static uint64_t  next_attach_us;
 static bool      vpad_failure_notified;
-
-static uint64_t get_time_us(void);
 
 static void release_usb(int i)
 {
@@ -187,7 +176,7 @@ static void drop_slot(int i, const char *why)
     }
     release_usb(i);
     controllers[i].driver = NULL;
-    memset(&stats[i], 0, sizeof(stats[i]));
+    memset(&slots[i], 0, sizeof(slots[i]));
 }
 
 static void submit_neutral(int i)
@@ -207,14 +196,14 @@ static void begin_grace(int i, uint64_t now)
                 i, (unsigned long long)(RESUME_GRACE_US / 1000));
     release_usb(i);
     submit_neutral(i);
-    stats[i].grace_deadline_us = now + RESUME_GRACE_US;
-    stats[i].window_start_us = 0;
+    slots[i].grace_deadline_us = now + RESUME_GRACE_US;
+    slots[i].last_keepalive_us = 0;
 }
 
 static void expire_grace(uint64_t now)
 {
     for (int i = 0; i < MAX_CONTROLLERS; i++) {
-        if (stats[i].grace_deadline_us && now >= stats[i].grace_deadline_us) {
+        if (slots[i].grace_deadline_us && now >= slots[i].grace_deadline_us) {
             const char *name = controllers[i].driver ? controllers[i].driver->name : "Controller";
             notice("%s disconnected", name);
             drop_slot(i, "did not come back");
@@ -225,11 +214,11 @@ static void expire_grace(uint64_t now)
 static int pick_slot(const ControllerDriver *drv)
 {
     for (int i = 0; i < MAX_CONTROLLERS; i++)
-        if (stats[i].grace_deadline_us && controllers[i].driver == drv)
+        if (slots[i].grace_deadline_us && controllers[i].driver == drv)
             return i;
     for (int i = 0; i < MAX_CONTROLLERS; i++)
         if (controllers[i].state != CTRL_STATE_CONNECTED &&
-            !stats[i].grace_deadline_us && !vpads[i] && vpad_available())
+            !slots[i].grace_deadline_us && !vpads[i] && vpad_available())
             return i;
     return -1;
 }
@@ -255,7 +244,7 @@ static void attach_new_controllers(void)
         }
 
         Controller *ctrl = &controllers[i];
-        bool resuming = stats[i].grace_deadline_us != 0;
+        bool resuming = slots[i].grace_deadline_us != 0;
         *ctrl = found;
         ctrl->slot = i;
 
@@ -275,7 +264,7 @@ static void attach_new_controllers(void)
         }
 
         if (resuming) {
-            stats[i].grace_deadline_us = 0;
+            slots[i].grace_deadline_us = 0;
             ctrl->state = CTRL_STATE_CONNECTED;
             klog_printf("[AnyController] slot %d: %s resumed on vpad handle=%d\n",
                         i, ctrl->driver->name, vpads[i]->handle);
@@ -315,72 +304,39 @@ static void send_keepalive(Controller *ctrl)
 static void poll_slot(int i, uint64_t now)
 {
     Controller *ctrl = &controllers[i];
-    SlotStats *st = &stats[i];
+    Slot *st = &slots[i];
     uint8_t buf[64];
     NormalizedInput input;
     bool have_input = false;
 
-    if (st->window_start_us == 0) {
-        st->window_start_us = now;
-        st->last_report_us = now;
+    if (!st->last_keepalive_us)
         st->last_keepalive_us = now;
-    }
 
     /* Drain everything queued; the controller can report faster than we poll. */
     for (;;) {
         int n = usb_read_report(ctrl->fd, buf, sizeof(buf));
         if (n < 0) {
-            klog_printf("[AnyController] slot %d: read failed errno=%d, %llu ms since last report\n",
-                        i, errno, (unsigned long long)((now - st->last_report_us) / 1000));
+            klog_printf("[AnyController] slot %d: read failed errno=%d\n", i, errno);
             begin_grace(i, now);
             return;
         }
         if (n == 0)
             break;
-        st->reports++;
-        st->last_report_us = now;
-        if (st->total_reports++ < 2) {
-            char hex[3 * 24 + 1] = {0};
-            for (int k = 0; k < n && k < 24; k++)
-                snprintf(hex + 3 * k, 4, "%02x ", buf[k]);
-            klog_printf("[AnyController] slot %d: raw report (%d bytes): %s\n", i, n, hex);
-        }
-        if (st->stalled) {
-            st->stalled = false;
-            klog_printf("[AnyController] slot %d: reports resumed\n", i);
-        }
         if (ctrl->driver->parse_input(ctrl, buf, n, &input) == 0)
             have_input = true;
     }
 
-    if (!st->stalled && now - st->last_report_us > STALL_US) {
-        st->stalled = true;
-        klog_printf("[AnyController] slot %d: no reports for %llu ms\n",
-                    i, (unsigned long long)((now - st->last_report_us) / 1000));
-    }
-
     if (have_input) {
-        if (input.ps_button != st->ps_down) {
-            st->ps_down = input.ps_button;
-            klog_printf("[AnyController] slot %d: Home/PS %s\n", i,
-                        input.ps_button ? "pressed" : "released");
-        }
         input.timestamp_us = now;
-        if (vpad_submit_input(vpads[i], &input) != 0 && st->submits_failed++ == 0)
-            klog_printf("[AnyController] slot %d: input submit failed errno=%d\n", i, errno);
+        bool refused = vpad_submit_input(vpads[i], &input) != 0;
+        if (refused && !st->refused)
+            klog_printf("[AnyController] slot %d: input refused errno=%d\n", i, errno);
+        st->refused = refused;
     }
 
     if (now - st->last_keepalive_us >= KEEPALIVE_US) {
         st->last_keepalive_us = now;
         send_keepalive(ctrl);
-    }
-
-    if (now - st->window_start_us >= STATS_WINDOW_US) {
-        klog_printf("[AnyController] slot %d: %u reports/5s, %u submit failures\n",
-                    i, st->reports, st->submits_failed);
-        st->window_start_us = now;
-        st->reports = 0;
-        st->submits_failed = 0;
     }
 }
 
@@ -450,15 +406,12 @@ static bool console_awake(void)
     return awake;
 }
 
-/* Says on the screen that the payload crashed, and in test versions where. */
+/* Says on the screen that the payload crashed. */
 static void on_crash(int sig)
 {
     signal(sig, SIG_DFL);
     vpad_shutdown();
-    if (ANYCONTROLLER_DEBUG)
-        notice_last("AnyController crashed (signal %d) after: %s", sig, log_last_shown());
-    else
-        notice_last("AnyController crashed (signal %d). Send it again", sig);
+    notice_last("AnyController crashed (signal %d). Send it again", sig);
     raise(sig);
 }
 
@@ -480,9 +433,7 @@ int main(void)
     for (size_t i = 0; i < sizeof(crashes) / sizeof(crashes[0]); i++)
         signal(crashes[i], on_crash);
 
-    klog_printf("[AnyController] === Starting v%d.%d.%d%s (pid %d) ===\n",
-                ANYCONTROLLER_VERSION_MAJOR, ANYCONTROLLER_VERSION_MINOR,
-                ANYCONTROLLER_VERSION_PATCH, ANYCONTROLLER_VERSION_SUFFIX, getpid());
+    klog_printf("[AnyController] === Starting v%s (pid %d) ===\n", ANYCONTROLLER_VERSION, getpid());
 
     take_over_previous_instance();
     controller_drivers_init();
@@ -500,11 +451,9 @@ int main(void)
         controllers[i].fd = -1;
 
     if (running)
-        notice("AnyController v%d.%d.%d%s running - plug in a controller or put it in pairing mode",
-               ANYCONTROLLER_VERSION_MAJOR, ANYCONTROLLER_VERSION_MINOR,
-               ANYCONTROLLER_VERSION_PATCH, ANYCONTROLLER_VERSION_SUFFIX);
+        notice("AnyController v%s running - plug in a controller or put it in pairing mode", ANYCONTROLLER_VERSION);
 
-    const BtHooks bt_hooks = { notice, notice_debug, service_usb };
+    const BtHooks bt_hooks = { notice, service_usb };
     bt_init(&bt_hooks);
 
     while (running) {

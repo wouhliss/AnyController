@@ -13,9 +13,6 @@
 /* e(key, plaintext): AES-128. */
 void aes128(const uint8_t key[16], const uint8_t in[16], uint8_t out[16]);
 
-/* AES-CMAC (RFC 4493). */
-void aes_cmac(const uint8_t key[16], const uint8_t *msg, size_t len, uint8_t mac[16]);
-
 /* LE legacy pairing. preq and pres are the 7-byte pairing request and
  * response commands; ia and ra the initiator's and responder's addresses,
  * iat and rat their types (0 public, 1 random). */

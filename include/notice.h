@@ -13,9 +13,6 @@
 void notice(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void notice_tick(void);
 
-/* A debug message only goes out if nothing else has to. False: try it later. */
-bool notice_debug(const char *text);
-
 /* True once the last message was long enough ago for another one. */
 bool notice_quiet(void);
 

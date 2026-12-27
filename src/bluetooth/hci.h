@@ -23,10 +23,6 @@ typedef struct hci_ops {
     int  (*next_event)(void *ctx, unsigned char *out, int max);
     int  (*next_acl)(void *ctx, unsigned char *out, int max);
     void (*close)(void *ctx);
-    /* Optional: writes what the transport knows about itself to the log
-     * (device, traffic counts, samples). Called once when the controller
-     * does not answer, to find out why. NULL: nothing to say. */
-    void (*diag)(void *ctx);
     /* Optional: stops taking the controller's events for ms milliseconds, so
      * that the system's driver, which reads the same endpoint, gets them all
      * meanwhile (ACL data keeps coming). NULL: not supported. */
@@ -41,8 +37,6 @@ typedef struct hci_ops {
     /* AnyController, optional: the same for ACL reads. With none, the data of
      * the system's own links (the DualSense's input) all goes to the system. */
     void (*acl_reads)(void *ctx, int n);
-    /* AnyController: ACL packets read so far, those cut short, failed reads. */
-    void (*acl_counts)(void *ctx, unsigned out[3]);
     /* Optional: the length asked of each event read. One packet (the
      * default) splits a long event among whoever reads; a larger one ends on
      * the event's short last packet, so each read holds whole events. */

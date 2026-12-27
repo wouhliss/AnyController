@@ -1,6 +1,8 @@
 #include "crc32.h"
 #include "util.h"
 
+#include <stddef.h>
+
 static uint32_t g_table[256];
 static int g_ready;
 
@@ -21,12 +23,6 @@ static uint32_t update(uint32_t crc, const uint8_t *p, size_t n)
 {
     while (n--) crc = g_table[(crc ^ *p++) & 0xFF] ^ (crc >> 8);
     return crc;
-}
-
-uint32_t crc32_calc(const uint8_t *data, size_t len)
-{
-    if (!g_ready) build_table();
-    return ~update(0xFFFFFFFFu, data, len);
 }
 
 void crc32_seal_output(uint8_t *report, int len)
