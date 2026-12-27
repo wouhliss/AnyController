@@ -49,6 +49,11 @@
  * the two halves join it again. */
 #define SPLIT_MS       1000
 #define JOIN_MS        2000
+/* A Joy-Con by itself waits for its other half. SL and SR held this long, as on
+ * the Switch, and it is used alone. */
+#define ALONE_MS       300
+/* - and + held this long: the PS5 asks again who is playing. */
+#define REPICK_MS      2000
 
 /* Which player a controller is. The PS5 does not say who picked a virtual
  * DualSense, so it is worked out: after its PS button, it belongs to whoever
@@ -93,10 +98,14 @@ typedef struct {
     int       side;             /* JOYCON_LEFT, JOYCON_RIGHT, 0: not one */
     int       partner;          /* slot of the other half, -1: used alone */
     bool      alone;            /* split on purpose: not joined by itself */
+    bool      waiting;          /* for its other half: not a controller yet */
     bool      typed;            /* its first report has been looked at */
     long      gesture_since;
     int32_t   user;             /* PS5 user who plays with it, 0: not known yet */
     int       light;            /* player its lights show */
+    long      repick_since;     /* - and + are held, -1: done */
+    int       sent_n;           /* sent() */
+    uint32_t  sent;
     long      ps_ms, cross_ms;  /* last pressed, 0: not since user was cleared */
     uint32_t  held;             /* buttons of the last input */
     bool      shown;            /* show_buttons(): a button is down */
@@ -149,6 +158,7 @@ static void join(int a, int b)
     pads[a].partner = b;
     pads[b].partner = a;
     pads[a].alone = pads[b].alone = false;
+    pads[a].waiting = pads[b].waiting = false;
     pads[a].gesture_since = pads[b].gesture_since = 0;
     log_show("slots %d and %d: Joy-Cons joined", a, b);
     if (!pads[owner].vpad)
@@ -188,6 +198,11 @@ static void place(int slot)
                 return;
             }
         }
+        p->waiting = true;
+        log_line("slot %d: %s waits for its other half", slot, p->name);
+        hooks.notify("%s connected. Now pair the %s one, or hold SL + SR to use it alone", p->name,
+                     p->side == JOYCON_LEFT ? "right" : "left");
+        return;
     } else if (strcmp(p->name, "Joy-Con") == 0) {
         snprintf(p->name, sizeof(p->name), "NES Controller");   /* same ids */
     }
@@ -230,9 +245,17 @@ static void joycon_gestures(int slot, long now)
         }
         return;
     }
+    if (p->waiting) {
+        if (gesture(p, p->state.half_rail, ALONE_MS, now)) {
+            p->waiting = false;
+            p->alone = true;
+            give_vpad(slot);
+        }
+        return;
+    }
     for (int i = 0; i < HOST_MAX_PADS; i++) {
         Pad *q = &pads[i];
-        if (i == slot || !q->used || !q->side || q->side == p->side || q->partner >= 0)
+        if (i == slot || !q->used || !q->side || q->side == p->side || q->partner >= 0 || q->waiting)
             continue;
         if (!both_shoulders(q))
             continue;
@@ -286,6 +309,39 @@ static void note_buttons(Pad *p, uint32_t buttons, long now)
         p->cross_ms = now;
 }
 
+/* The PS5 keeps a virtual DualSense with the user it was given to. A new one
+ * makes it ask again. */
+static void repick(int slot, uint32_t buttons, long now)
+{
+    Pad *p = &pads[slot];
+    const uint32_t both = PAD_CREATE | PAD_OPTIONS;
+
+    if ((buttons & both) != both) {
+        p->repick_since = 0;
+    } else if (!p->repick_since) {
+        p->repick_since = now;
+    } else if (p->repick_since > 0 && now - p->repick_since >= REPICK_MS) {
+        log_show("slot %d: asking again who is playing", slot);
+        take_vpad(slot);
+        give_vpad(slot);
+        p->repick_since = -1;
+    }
+}
+
+/* What the PS5 is given, for the log of test versions. */
+static void sent(int slot, uint32_t buttons, const NormalizedInput *in)
+{
+    Pad *p = &pads[slot];
+
+    if (!ANYCONTROLLER_DEBUG || buttons == p->sent || p->sent_n >= 40)
+        return;
+    p->sent = buttons;
+    p->sent_n++;
+    log_line("slot %d: to the PS5: buttons %#x, sticks %u,%u %u,%u, triggers %u %u", slot, (unsigned)buttons,
+             in->left_stick_x, in->left_stick_y, in->right_stick_x, in->right_stick_y,
+             in->l2_analog, in->r2_analog);
+}
+
 /* Test versions: the first buttons pressed on a pad, to see that they arrive. */
 static void show_buttons(int slot, const Pad *p)
 {
@@ -305,6 +361,7 @@ static void on_state(void *ud, int slot, const pad_state *st)
 {
     Pad *p = &pads[slot], *owner = p;
     NormalizedInput input;
+    uint32_t buttons;
     long now = now_ms();
 
     (void)ud;
@@ -326,13 +383,18 @@ static void on_state(void *ud, int slot, const pad_state *st)
         pad_to_normalized(&both, &input);
         if (!p->vpad)
             owner = &pads[p->partner];
-        note_buttons(owner, both.buttons, now);
+        buttons = both.buttons;
     } else {
         pad_to_normalized(st, &input);
-        note_buttons(p, st->buttons, now);
+        buttons = st->buttons;
     }
     if (!owner->vpad)
         return;
+    note_buttons(owner, buttons, now);
+    repick((int)(owner - pads), buttons, now);
+    if (!owner->vpad)
+        return;
+    sent((int)(owner - pads), buttons, &input);
     if (vpad_submit_input(owner->vpad, &input) == 0) {
         owner->refused_since = 0;
     } else if (!owner->refused_since) {
@@ -494,8 +556,16 @@ static void show_players(long now)
         else if (cur.front != last.front && player_number(&cur, cur.front))
             set_user(asking, cur.front, "came to the front");
         else if (!p->user && player_number(&cur, cur.front) &&
-                 (p->cross_ms ? now - p->cross_ms > PICKED_MS : now - p->ps_ms > PICK_NONE_MS))
+                 (p->cross_ms ? now - p->cross_ms > PICKED_MS : now - p->ps_ms > PICK_NONE_MS)) {
+            static bool told;
             set_user(asking, cur.front, "in front");
+            /* Nobody signed in for it, so it may share its user with the
+             * DualSense, and then the PS5 listens to that one. */
+            if (!told)
+                hooks.notify("If your buttons do nothing, the DualSense has this user. "
+                             "Turn it off, or hold - and + for 2 seconds to pick another user");
+            told = true;
+        }
     }
     last = cur;
 

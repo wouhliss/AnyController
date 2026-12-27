@@ -18,7 +18,7 @@ Use non-PlayStation controllers on a jailbroken PS5. AnyController is an ELF pay
 |---|---|---|
 | Nintendo Switch Pro Controller | USB or Bluetooth | Working |
 | Joy-Con (L) and (R), as a pair or one each, held sideways | Bluetooth | Not tested yet |
-| Joy-Con 2 (L) and (R), as a pair or one each, held sideways | Bluetooth | Not tested yet |
+| Joy-Con 2 (L) and (R), as a pair or one each, held sideways | Bluetooth | A pair connects and sends its input; still being tested |
 | Nintendo Switch 2 Pro Controller | Bluetooth | Not tested yet |
 | Nintendo Switch Online SNES, N64 and Mega Drive / Genesis controllers | USB or Bluetooth | Not tested yet |
 | Nintendo Switch Online NES controllers, Wii U Pro Controller, Wii Remote | Bluetooth | Not tested yet |
@@ -56,6 +56,16 @@ Get `anycontroller.elf` from the **[latest release](https://github.com/wouhliss/
 
 Sending the payload again replaces the copy that's already running.
 
+### Which user to pick
+
+**Pick a user who isn't using the DualSense.** The PS5 listens to one controller per user, so with the DualSense's user the new controller may do nothing but open the PS menu. You can:
+
+- pick another user, or a guest; or
+- turn the DualSense off, and press the PS button on the new controller; or
+- let both share a user: turn on **Settings → Accessibility → Controllers → Use Second Controller for Assistance** (not tested with AnyController).
+
+Picked the wrong one? With a Bluetooth controller, **hold − and + (Create and Options) for 2 seconds** and the PS5 asks again.
+
 ## Bluetooth
 
 There is no pairing menu. While the PS5 is awake, AnyController looks for controllers in pairing mode every 13 seconds or so and connects the ones it finds, usually within half a minute. It ignores them in rest mode.
@@ -69,8 +79,9 @@ There is no pairing menu. While the PS5 is awake, AnyController looks for contro
 
 ### Joy-Cons
 
-Hold the small button on the rail until the lights run, on one Joy-Con and then on the other. A left and a right one become **one controller**. One alone is a small controller held sideways, with SL and SR as L1 and R1.
+Hold the small button on the rail until the lights run, on one Joy-Con and then on the other. A left and a right one become **one controller**.
 
+- **Use one alone:** hold SL + SR on it for a moment. It is then a small controller held sideways, with SL and SR as L1 and R1.
 - **Split a pair** for two players: hold SL + SR on either one for a second.
 - **Join them again:** hold L + ZL on the left one and R + ZR on the right one for two seconds.
 - **Player lights:** both halves of a pair show the same light: the number of the PS5 player who uses it. All four lights mean that no player has picked it yet: press the PS button. Used apart, each shows its own player.
