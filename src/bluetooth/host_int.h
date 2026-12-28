@@ -77,7 +77,7 @@
 #define T_YIELD         45000   /* events left to the system after a call that is not ours: longer than two
                                  * of a DualSense's attempts, some 20 s apart, so its next one reaches the system */
 #define T_LEAVING        5000   /* ... and while the PS5 disconnects one of its controllers */
-#define T_HANDED         5000   /* a call handed to the PS5 (see "one press" in host.c) has worked by then */
+#define T_HANDED         8000   /* a call handed to the PS5 (see "one press" in host.c) has worked by then */
 #define T_TOLD_AGAIN     2500   /* ... and a DualSense turned down does not call again by itself after that */
 #define SYS_HANDLE_FIRST 0x32   /* the chip numbers its Classic links from here, */
 #define SYS_HANDLES        12   /* and this many are looked at */
@@ -99,7 +99,7 @@
 #define T_ASIDE_PAIRING 60000   /* AnyController: ... and while a controller is paired with the system */
 #define T_ASIDE_GAP     10000   /* between two of those, so that ours are looked for now and then */
 #define T_INQ_STRAY      3000   /* results of our own search still come this long after its end */
-#define ACL_READS_SHARED    2   /* ... this many */
+#define ACL_READS_NEW       1   /* ... this many */
 #define T_CHAN_CONNECT  2500
 #define T_SEC_STALL      800    /* AnyController: a step of the encryption not heard of by then is asked about */
 #define T_AUTH_STALL    3000    /* ... and an authentication started again */
@@ -140,7 +140,17 @@
 #define T_RESTORE        250    /* AnyController: kept for the chip's settings when the payload stops */
 #define T_OFF_LOST      2000    /* ... and its Disconnection Complete this long to arrive */
 #define T_FULL_READS     200    /* AnyController: all event reads are kept this long after a command */
-#define HOST_ACL_READS     20   /* with fewer, the system's reads take more of our pads' input: at 4 and 2 it was lost */
+#define HOST_ACL_READS     20   /* if no DualSense sends its input the same way */
+/* The system keeps one read. Reads are served in turn, so with n of ours a
+ * DualSense keeps 1 of n + 1 of its inputs, some 380 a second, and our pads n. With
+ * 20 one was left with 18 a second and could not be used. */
+#define ACL_READS_SHARED    3   /* it keeps about 95 a second, and a Pro Controller 50 of its 66 */
+#define ACL_READS_LINKING   8   /* while a pad of ours is set up: a packet lost costs a second there */
+#define T_SHARED        10000   /* until none of its input has come for this long */
+#define T_GIVE_BACK         5   /* between two packets that give a lost report back */
+#define T_NO_ANSWER      3500   /* the PS5 did not get on with a call handed to it: it may be out of buffers */
+#define PS5_BUFFERS         8
+#define T_KNOWN_LINKS   20000   /* the PS5's links are counted this often */
 #define T_SILENT_STREAM  800    /* AnyController: a pad that streams all the time went silent: is its link up? */
 #define T_SILENT        3000    /* ... and one that only reports changes */
 #define T_AWAY_CLASSIC 600000   /* a paired pad switched off is waited for this long (it can still be paired anew) */
@@ -422,10 +432,18 @@ struct host {
     int call_handed;            /* it was handed to the PS5, or else turned down */
     long call_until;            /* the PS5 has it by then, or it has not worked; 0: no call */
     long refused_at;            /* when the PS5 last did not take one that was handed over */
-    unsigned call_links;        /* the PS5's links before it, by bit; 0: not known for certain */
+    int call_link;              /* its link, among the SYS_HANDLES, or -1 if not known */
+    long call_at;
+    int call_helped;
+    unsigned known_links;       /* the PS5's links, by bit, */
+    long known_at;              /* when they were looked up; 0: not yet, or out of date */
     int system_pads;            /* controllers of its own that the PS5 has */
     int system_full;            /* the PS5 has as many controllers as it takes */
     long few_reads_until;
+    int owed[SYS_HANDLES];      /* "packets sent" reports of the PS5's that were read here */
+    long gave_at;
+    unsigned n_owed, n_given;   /* for the log */
+    long sys_data_at;           /* the last input of a DualSense that was read here */
     unsigned sys_packets;       /* data of the system's read here, for the log */
     long stats_at;
     int reads_now;           /* event reads the transport keeps now */

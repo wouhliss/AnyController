@@ -105,7 +105,9 @@ A DualSense is paired and connected as usual, by cable or from the PS5's setting
 - **Usually it connects by itself**, within 7 seconds or so.
 - **If Bluetooth controllers are connected through AnyController**, or a Switch Pro Controller was just switched off, AnyController hears the DualSense first and hands its call to the PS5. One press of the PS button is enough. The other controllers pause meanwhile, for a few seconds.
 - **The PS5 takes four controllers at most**, the ones connected through AnyController included (a pair of Joy-Cons is one). A message says so if another one calls. Turn one off first.
-- **They all share the air of one Bluetooth chip.** The more are connected, the less each one gets. With two or more DualSense or Pro Controllers around, AnyController asks Joy-Con 2 for their input every 15 ms instead of 7.5, to leave more for the others.
+- **They all share one Bluetooth chip.** What a controller sends is read either by the PS5 or by AnyController, never by both. The first DualSense may have a way of its own, but a second one shares it with the Bluetooth controllers here. AnyController lets both sides have enough: some 95 inputs a second for that DualSense, and about three quarters of what the others send. A controller connected by cable takes no part in this.
+- With two or more DualSense or Pro Controllers around, AnyController asks Joy-Con 2 for their input every 15 ms instead of 7.5, to leave more air for the others.
+- **A DualSense that is lit but does nothing**, or never gets past its lights, was most likely left so by an earlier test version. Turn the console off completely (not rest mode) and on again.
 - Up to version 0.5.1-beta.3, AnyController could leave the PS5 unable to hear any DualSense that connected later, even by cable and even after it was stopped. If that happened, turn the console off completely (not rest mode) and on again.
 
 Handing over was seen working with version 0.5.1-beta.6: 2.8 seconds, next to a pair of Joy-Cons, with one press.
