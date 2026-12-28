@@ -1137,6 +1137,27 @@ static void on_frame(host_t *h, link_t *l, unsigned cid, const unsigned char *d,
     else on_hid(h, l, c, d, len);
 }
 
+/* Test versions: packets of the PS5's own controllers that are not input. Only
+ * what kind they are, never what is in them. */
+static void note_packet(unsigned handle, const unsigned char *p, int len)
+{
+    static struct { unsigned handle, cid; unsigned char kind, id; } seen[40];
+    static int n;
+    unsigned cid;
+    int i;
+
+    if (!log_testing() || len < 6 || n == 40 || handle >= LE_HANDLE_FIRST) return;
+    cid = le16(p + 2);
+    for (i = 0; i < n; i++)
+        if (seen[i].handle == handle && seen[i].cid == cid && seen[i].kind == p[4] && seen[i].id == p[5]) return;
+    seen[n].handle = handle;
+    seen[n].cid = cid;
+    seen[n].kind = p[4];
+    seen[n++].id = p[5];
+    log_line("read here of the PS5's link %#x: channel %#x, kind %#04x, report %#04x, %u bytes", handle, cid, p[4], p[5],
+             le16(p));
+}
+
 static void on_acl(host_t *h, const unsigned char *pkt, int len)
 {
     unsigned hdr;
@@ -1149,7 +1170,10 @@ static void on_acl(host_t *h, const unsigned char *pkt, int len)
     dlen = (int)le16(pkt + 2);
     l = link_by_handle(h, hdr);
     if (!l) {
-        if (4 + dlen == len) system_data(h, hdr & 0x0FFF, now_ms());
+        if (4 + dlen == len) {
+            system_data(h, hdr & 0x0FFF, now_ms());
+            if (pb != 1) note_packet(hdr & 0x0FFF, pkt + 4, dlen);
+        }
         return;
     }
     if (4 + dlen > len) {               /* cut short; the start may do (AnyController) */
@@ -1639,32 +1663,39 @@ static void pass_the_call_on(host_t *h)
     log_show("%s calls the PS5: %s", addr_str(h->call_addr), h->call_handed ? "handed to it" : "turned down");
 }
 
-/* The PS5 does not have the DualSense that called. */
-static void call_failed(host_t *h)
+/* Ends a link of the PS5's own, if there is one: its controller would not call again
+ * while it lasts. The PS5 has to hear of the end, or it goes on believing in it, so
+ * nothing is read here until then. */
+static void cut_system_link(host_t *h, int link)
 {
     unsigned char p[3];
     unsigned links;
 
+    h->yield_until = 0;
+    h->hci.ops->yield(h->hci.ctx, 0);
+    links = system_links(h);
+    log_line("links of the PS5 now: %#x", links);
+    read_nothing(h);
+    if (link >= 0 && links & 1u << link) {
+        put16(p, SYS_HANDLE_FIRST + (unsigned)link);
+        p[2] = 0x13;
+        h->hci.ops->cmd(h->hci.ctx, OP_DISCONNECT, p, 3);
+        log_line("link %#x of the PS5 ended", SYS_HANDLE_FIRST + (unsigned)link);
+    }
+    h->known_at = 0;
+    h->yield_until = now_ms() + T_CUT;
+    h->hci.ops->yield(h->hci.ctx, T_CUT);
+    h->acl_hold_until = now_ms();       /* our pads go on */
+}
+
+/* The PS5 does not have the DualSense that called. */
+static void call_failed(host_t *h)
+{
     h->call_until = 0;
     log_line("%s: the PS5 does not have it", addr_str(h->call_addr));
     if (h->call_handed) {
         h->refused_at = now_ms();
-        /* Its link, if there still is one, would keep it from calling again. The
-         * PS5 has to hear of the end, or it goes on believing in it: nothing is
-         * read here until then. */
-        h->yield_until = 0;
-        h->hci.ops->yield(h->hci.ctx, 0);
-        links = system_links(h);
-        log_line("links of the PS5 now: %#x", links);
-        read_nothing(h);
-        if (h->call_link >= 0 && links & 1u << h->call_link) {
-            put16(p, SYS_HANDLE_FIRST + (unsigned)h->call_link);
-            p[2] = 0x13;
-            h->hci.ops->cmd(h->hci.ctx, OP_DISCONNECT, p, 3);
-        }
-        h->yield_until = now_ms() + T_FEW_READS / 4;
-        h->hci.ops->yield(h->hci.ctx, T_FEW_READS / 4);
-        h->acl_hold_until = now_ms();   /* our pads go on */
+        cut_system_link(h, h->call_link);
     }
     if (h->ev.on_system) h->ev.on_system(h->ev.ud, h->call_handed ? SYSTEM_REFUSED : SYSTEM_CALL_AGAIN);
 }
@@ -1877,19 +1908,32 @@ void host_system_count(host_t *h, int others, int full)
 
 void host_system_has_pad(host_t *h)
 {
-    long until = now_ms() + T_ACL_ADDED;
+    long now = now_ms();
 
     log_show("the PS5 has a new controller");
+    h->check_link = h->call_until && h->call_handed ? h->call_link : -1;
     if (h->call_until && h->call_handed) log_line("%s: handed over, one press was enough", addr_str(h->call_addr));
-    h->refused_at = 0;
-    h->call_until = 0;
+    h->call_until = h->refused_at = 0;
     h->known_at = 0;                    /* one more */
-    h->few_reads_until = until + T_FEW_READS;
-    if (h->acl_hold_until > until) h->acl_hold_until = until;
-    /* Its link is up: ours may be looked for again soon. */
-    if (h->yield_until > now_ms() + T_ASIDE_DONE) {
-        h->yield_until = now_ms() + T_ASIDE_DONE;
-        h->hci.ops->yield(h->hci.ctx, T_ASIDE_DONE);
+    /* The PS5 checks now that it is a genuine one. An answer of the controller that
+     * is read here is lost: a minute later the PS5 gives up and ignores it. */
+    if (h->acl_since) hold_data(h, now + T_CHECK);
+    h->yield_until = now + T_CHECK;
+    h->hci.ops->yield(h->hci.ctx, T_CHECK);
+}
+
+void host_system_checked(host_t *h, int good)
+{
+    long now = now_ms();
+
+    if (!good) {
+        h->cut_due = h->check_link >= 0;
+        return;
+    }
+    if (h->yield_until > now + T_CHECKED && h->yield_until <= now + T_CHECK) {
+        h->yield_until = now + T_CHECKED;
+        h->hci.ops->yield(h->hci.ctx, T_CHECKED);
+        if (h->acl_hold_until > now + T_CHECKED) h->acl_hold_until = now + T_CHECKED;
     }
 }
 
@@ -1918,7 +1962,6 @@ static int data_reads(host_t *h, long now)
         if (shared) h->sys_data_at = now;       /* nothing is read, so nothing can be seen */
         return 0;
     }
-    if (now < h->few_reads_until) return ACL_READS_NEW;
     if (!shared) return HOST_ACL_READS;
     if (now >= h->vary_at) {
         uint8_t r[2];
@@ -2798,6 +2841,12 @@ void host_poll(host_t *h, int timeout_ms)
         go_aside(h);
         return;
     }
+    if (h->cut_due) {
+        h->cut_due = 0;
+        cut_system_link(h, h->check_link);
+        h->check_link = -1;
+        return;
+    }
     if (h->call_until && now >= h->call_until) {
         call_failed(h);
         return;
@@ -2934,6 +2983,7 @@ static int setup(host_t *h)
         h->ps_type_orig = h->cc[6];
         if (!hci_sync(h, OP_WRITE_PAGE_SCAN_TYPE, one, 1)) h->ps_type_orig = -1;
     }
+    h->check_link = -1;
     h->door = DOOR_SYSTEM;
     h->ps_ours = 0;
 

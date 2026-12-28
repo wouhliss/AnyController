@@ -60,6 +60,9 @@ int  host_search(host_t *h, int ms);
  * set up. It disconnects one of its own: the events of that are for the system. */
 void host_system_has_pad(host_t *h);
 void host_system_leaves_pad(host_t *h);
+/* The PS5 has checked the controller it got last: it is genuine, or that could not
+ * be found out. Until then nothing is read here. */
+void host_system_checked(host_t *h, int good);
 /* How many controllers of its own the PS5 has, and whether that and ours are all
  * it takes. Nobody is let in then. */
 void host_system_count(host_t *h, int others, int full);

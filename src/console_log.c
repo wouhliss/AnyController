@@ -17,6 +17,13 @@
  *   [SceShellUI][Pss]   [c][DeviceId          ][UserId    ][Model     ]
  *   [SceShellUI][Pss]   [o][0x0000000000050300][0x109f66dc][DUALSENSE ]
  *
+ * Two seconds after a DualSense was connected, it says how the check went that it
+ * is a genuine one. A serial number of zeros means that the PS5 got no answer, which
+ * takes it a minute to find; it takes no more input from that controller:
+ *
+ *   SCE_MBUS_EVENT_DEVICE_STATUS_UPDATED [DeviceId:0x80301][type=7]
+ *   DeviceSerialIdInfoJson:'{"InfoArray":[{"DeviceId":525057,"DeviceSerialId":"0000..."}]}'
+ *
  * The id is the handle that /dev/hid gave for the virtual pad. Nothing else
  * tells a payload any of this: the PS5 goes on accepting the input of a pad
  * that was switched off from its menu.
@@ -303,6 +310,32 @@ static bool names_any(const char *s, const uint32_t *devices, int n)
     return false;
 }
 
+/* Whether the line is the result of a check: see above. */
+static bool read_check(ConsoleNews *news)
+{
+    static uint32_t checked;
+    char key[48];
+    const char *p;
+
+    if (strstr(line, "EVENT_DEVICE_STATUS_UPDATED") && strstr(line, "[type=7]")) {
+        if (!number_after(line, "DeviceId", &checked))
+            checked = 0;
+        return false;
+    }
+    if (!checked || !strstr(line, "DeviceSerialIdInfoJson"))
+        return false;
+    snprintf(key, sizeof(key), "\"DeviceId\":%u,\"DeviceSerialId\":\"", (unsigned)checked);
+    news->device = checked;
+    news->user = 0;
+    checked = 0;
+    if (!(p = strstr(line, key)))
+        return false;
+    p += strlen(key);
+    p += strspn(p, "0");
+    news->event = *p == '"' ? CONSOLE_UNCHECKED : CONSOLE_CHECKED;
+    return true;
+}
+
 bool console_log_next(const uint32_t *devices, int n, ConsoleNews *news)
 {
     if (!open_log())
@@ -323,6 +356,8 @@ bool console_log_next(const uint32_t *devices, int n, ConsoleNews *news)
             news->user = 0;
             return true;
         }
+        if (read_check(news))
+            return true;
         if (strstr(line, "SCE_MBUS_EVENT_BT_UNKNOWN_DEVICE")) {
             news->event = CONSOLE_UNKNOWN;
             news->device = 0;

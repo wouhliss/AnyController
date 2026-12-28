@@ -7,7 +7,6 @@
 #include "../../include/controller.h"
 #include "../../include/pad_convert.h"
 #include "../../include/players.h"
-#include "../../include/usbpf.h"
 #include "../../include/vpad.h"
 
 #include "../bluetooth/hci_usb.h"
@@ -554,6 +553,7 @@ static void read_console_log(long now)
     static const char *source;
     static bool told;
     static long next_ms;
+    static uint32_t last_added;
     uint32_t devices[HOST_MAX_PADS];
     int slots[HOST_MAX_PADS], n = 0;
     ConsoleNews news;
@@ -574,7 +574,16 @@ static void read_console_log(long now)
         } else if (was_ours(news.device)) {
             continue;
         } else if (news.event == CONSOLE_ADDED) {
+            last_added = news.device;
             host_system_has_pad(host);
+        } else if (news.event == CONSOLE_CHECKED || news.event == CONSOLE_UNCHECKED) {
+            bool good = news.event == CONSOLE_CHECKED;
+            log_show("the PS5 has checked its DualSense %#x: %s", (unsigned)news.device, good ? "good" : "FAILED");
+            if (news.device == last_added)
+                host_system_checked(host, good);
+            if (!good)
+                hooks.notify("The PS5 could not check a DualSense and will ignore it. Turn it off, then press its "
+                             "PS button again");
         } else if (news.event == CONSOLE_LEAVING) {
             host_system_leaves_pad(host);
         }
@@ -835,7 +844,6 @@ void bt_init(const BtHooks *h)
     if (ANYCONTROLLER_TEST) {
         log_screen(hooks.notify);
         console_log_copy(PS5_LOG_PATH);
-        usbpf_look(STATE_DIR);
     } else {                    /* what test versions left: it holds user names */
         unlink(PS5_LOG_PATH);
         unlink(PS5_LOG_PATH ".1");

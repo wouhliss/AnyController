@@ -107,7 +107,7 @@ A DualSense is paired and connected as usual, by cable or from the PS5's setting
 - **The PS5 takes four controllers at most**, the ones connected through AnyController included (a pair of Joy-Cons is one). A message says so if another one calls. Turn one off first.
 - **They all share one Bluetooth chip.** What a controller sends is read either by the PS5 or by AnyController, never by both. The first DualSense may have a way of its own, but a second one shares it with the Bluetooth controllers here. AnyController lets both sides have enough: some 95 inputs a second for that DualSense, and about three quarters of what the others send. A controller connected by cable takes no part in this.
 - With two or more DualSense or Pro Controllers around, AnyController asks Joy-Con 2 for their input every 15 ms instead of 7.5, to leave more air for the others.
-- **A DualSense that is lit but does nothing**, or never gets past its lights, was most likely left so by an earlier test version. Turn the console off completely (not rest mode) and on again.
+- **The PS5 checks that a DualSense is genuine** in the first 2 seconds. AnyController reads nothing until that is done. Up to version 0.5.1-beta.10 it disturbed the check, and the DualSense stayed lit but did nothing after about a minute. If a message says that the PS5 could not check a DualSense, press its PS button again.
 - Up to version 0.5.1-beta.3, AnyController could leave the PS5 unable to hear any DualSense that connected later, even by cable and even after it was stopped. If that happened, turn the console off completely (not rest mode) and on again.
 
 Handing over was seen working with version 0.5.1-beta.8: 2.3 seconds with one press, next to a pair of Joy-Cons, a Switch Pro Controller and another DualSense.
@@ -116,7 +116,7 @@ If you'd rather have AnyController handle a DualSense, hold Create + PS until it
 
 ### Test versions
 
-Versions with a suffix, such as `0.5.1-beta.1`, show numbered `[debug …]` messages on the screen. They also keep a copy of everything the PS5 logs in `/data/anycontroller/ps5.log` (`ps5.log.1` is the run before). It can include user names and what you were running, so look through it before you post it anywhere public. Final versions do neither, and delete that copy. When they start, they also look for a way to listen to the Bluetooth chip without taking anything from the PS5 (FreeBSD's `usbpf`), and log what they find in lines that begin with `usbpf:`.
+Versions with a suffix, such as `0.5.1-beta.1`, show numbered `[debug …]` messages on the screen. They also keep a copy of everything the PS5 logs in `/data/anycontroller/ps5.log` (`ps5.log.1` is the run before). It can include user names and what you were running, so look through it before you post it anywhere public. Final versions do neither, and delete that copy.
 
 ### The DualSense blinking blue
 

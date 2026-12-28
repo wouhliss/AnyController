@@ -23,7 +23,6 @@ SRCS = \
     src/players.c \
     src/notice.c \
     src/console_log.c \
-    src/usbpf.c \
     src/pad_convert.c \
     src/controllers/switch_pro.c \
     src/controllers/switch_online.c \

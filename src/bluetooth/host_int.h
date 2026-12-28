@@ -81,12 +81,11 @@
 #define T_TOLD_AGAIN     2500   /* ... and a DualSense turned down does not call again by itself after that */
 #define SYS_HANDLE_FIRST 0x32   /* the chip numbers its Classic links from here, */
 #define SYS_HANDLES        12   /* and this many are looked at */
-#define T_ASIDE_DONE     3000   /* standing aside ends this long after the PS5 has the controller */
 #define T_ASIDE_PLAYING 20000   /* the PS5 is searching while pads of ours are connected: they pause this long */
 #define T_FINISH_DATA     600   /* our reads of data are given this long to finish before a call is handed over */
 #define T_ASIDE_TOLD    12000   /* a DualSense told to call again calls the PS5 itself: our pads pause this long */
 #define T_REFUSED       60000   /* ... which is done if the PS5 did not take a call handed over this recently */
-#define T_FEW_READS      4000   /* a DualSense that the PS5 just got is being started: few reads of data for this long */
+#define T_CUT            1000   /* nothing is read this long after a link of the PS5's was ended for it */
 /* Who may call (see "the door" in host.c). */
 #define T_QUIET          2400   /* a connection to the system that has begun is set up by then */
 #define T_LISTEN          450   /* we listen for this long... */
@@ -95,11 +94,11 @@
 #define T_SHARE_SYSTEM   1800   /* only LE pads are awaited: the system may be called for this long... */
 #define T_SHARE_LISTEN    700   /* ... and after T_QUIET we listen for them */
 #define T_START_CLASSIC 60000   /* Classic pads of an earlier session are awaited this long */
-#define T_ACL_ADDED       800   /* the pause ends this long after the PS5 has the controller */
+#define T_CHECK          6000   /* the PS5 checks a new DualSense, which takes it 2 s: nothing is read meanwhile */
+#define T_CHECKED         100   /* ... nor this soon after */
 #define T_ASIDE_PAIRING 60000   /* AnyController: ... and while a controller is paired with the system */
 #define T_ASIDE_GAP     10000   /* between two of those, so that ours are looked for now and then */
 #define T_INQ_STRAY      3000   /* results of our own search still come this long after its end */
-#define ACL_READS_NEW       1   /* ... this many */
 #define T_CHAN_CONNECT  2500
 #define T_SEC_STALL      800    /* AnyController: a step of the encryption not heard of by then is asked about */
 #define T_AUTH_STALL    3000    /* ... and an authentication started again */
@@ -445,7 +444,8 @@ struct host {
     long known_at;              /* when they were looked up; 0: not yet, or out of date */
     int system_pads;            /* controllers of its own that the PS5 has */
     int system_full;            /* the PS5 has as many controllers as it takes */
-    long few_reads_until;
+    int check_link;             /* the link of the controller that the PS5 got last, or -1 if not known */
+    int cut_due;                /* host_poll() is to end it */
     int owed[SYS_HANDLES];      /* "packets sent" reports of the PS5's that were read here */
     long gave_at;
     unsigned n_owed, n_given;   /* for the log */
