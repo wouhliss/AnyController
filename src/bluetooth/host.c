@@ -1919,7 +1919,14 @@ static int data_reads(host_t *h, long now)
         return 0;
     }
     if (now < h->few_reads_until) return ACL_READS_NEW;
-    return !shared ? HOST_ACL_READS : linking ? ACL_READS_LINKING : ACL_READS_SHARED;
+    if (!shared) return HOST_ACL_READS;
+    if (now >= h->vary_at) {
+        uint8_t r[2];
+        le_random(r, 2);
+        h->reads_vary = r[0] % 3 - 1;
+        h->vary_at = now + T_VARY + r[1] % T_VARY_MORE;
+    }
+    return (linking ? ACL_READS_LINKING : ACL_READS_SHARED) + h->reads_vary;
 }
 
 /* Lets the pending reads of data finish by the input that still comes. To be

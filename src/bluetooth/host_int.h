@@ -145,6 +145,12 @@
  * DualSense keeps 1 of n + 1 of its inputs, some 380 a second, and our pads n. With
  * 20 one was left with 18 a second and could not be used. */
 #define ACL_READS_SHARED    3   /* it keeps about 95 a second, and a Pro Controller 50 of its 66 */
+/* ... on average: one more or less, changed every few ms. Reads are served strictly in
+ * turn and the controllers send at fixed times, so with always 3 the PS5's read can
+ * meet the same controller again and again: a Joy-Con was left with 11 inputs a second
+ * of 66, with gaps of up to 0.7 s, while the others had 50. */
+#define T_VARY              4   /* at least this long, */
+#define T_VARY_MORE         8   /* and up to this much longer */
 #define ACL_READS_LINKING   8   /* while a pad of ours is set up: a packet lost costs a second there */
 #define T_SHARED        10000   /* until none of its input has come for this long */
 #define T_GIVE_BACK         5   /* between two packets that give a lost report back */
@@ -443,6 +449,8 @@ struct host {
     int owed[SYS_HANDLES];      /* "packets sent" reports of the PS5's that were read here */
     long gave_at;
     unsigned n_owed, n_given;   /* for the log */
+    int reads_vary;             /* see T_VARY */
+    long vary_at;
     long sys_data_at;           /* the last input of a DualSense that was read here */
     unsigned sys_packets;       /* data of the system's read here, for the log */
     long stats_at;

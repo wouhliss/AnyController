@@ -110,7 +110,7 @@ A DualSense is paired and connected as usual, by cable or from the PS5's setting
 - **A DualSense that is lit but does nothing**, or never gets past its lights, was most likely left so by an earlier test version. Turn the console off completely (not rest mode) and on again.
 - Up to version 0.5.1-beta.3, AnyController could leave the PS5 unable to hear any DualSense that connected later, even by cable and even after it was stopped. If that happened, turn the console off completely (not rest mode) and on again.
 
-Handing over was seen working with version 0.5.1-beta.6: 2.8 seconds, next to a pair of Joy-Cons, with one press.
+Handing over was seen working with version 0.5.1-beta.8: 2.3 seconds with one press, next to a pair of Joy-Cons, a Switch Pro Controller and another DualSense.
 
 If you'd rather have AnyController handle a DualSense, hold Create + PS until it blinks fast. It then works like any other controller here, without rumble, adaptive triggers, motion and touch gestures. Pair it by cable to give it back to the PS5.
 
