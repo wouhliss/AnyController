@@ -44,8 +44,8 @@
  * chip is put back by STOP_WORK_MS, and at STOP_MAX_MS the process leaves
  * whatever it is doing. All from the signal. */
 #define STOP_NOTICE_MS  250
-#define STOP_WORK_MS    1000
-#define STOP_MAX_MS     1250
+#define STOP_WORK_MS    1100
+#define STOP_MAX_MS     1350
 
 /* How long to wait for a replaced instance to exit. Versions up to 0.4.1-beta.8
  * took up to 10 seconds. */

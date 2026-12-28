@@ -63,7 +63,7 @@ link_t *link_by_addr(host_t *h, const unsigned char *a)
     return NULL;
 }
 
-static link_t *link_by_handle(host_t *h, unsigned handle)
+link_t *link_by_handle(host_t *h, unsigned handle)
 {
     int i;
 
@@ -1588,8 +1588,9 @@ static void pass_the_call_on(host_t *h)
     h->call_link = -1;
     if (h->known_at && count_bits(links & ~h->known_links) == 1)
         for (h->call_link = 0; !(links & ~h->known_links & 1u << h->call_link);) h->call_link++;
-    log_line("links of the PS5: %#x, known %#x, the call is %#x", links, h->known_links,
-             h->call_link < 0 ? 0 : SYS_HANDLE_FIRST + (unsigned)h->call_link);
+    log_line("links of the PS5: %#x, known %#x, the call is %#x, %d reads of data left", links, h->known_links,
+             h->call_link < 0 ? 0 : SYS_HANDLE_FIRST + (unsigned)h->call_link,
+             h->hci.ops->acl_pending ? h->hci.ops->acl_pending(h->hci.ctx) : 0);
     page_scan_activity(h, 0);
     h->call_handed = 0;
     if (h->call_held && (!h->refused_at || now_ms() - h->refused_at > T_REFUSED) && read_nothing(h)) {
@@ -1895,6 +1896,7 @@ static void finish_data(host_t *h, int ms)
 {
     long deadline = now_ms() + ms;
 
+    if (stop_limit && deadline > stop_limit - T_FINISH_STOP) deadline = stop_limit - T_FINISH_STOP;
     if (!h->hci.ops->acl_reads || !h->hci.ops->acl_pending) return;
     h->hci.ops->acl_reads(h->hci.ctx, 0);
     while (!h->dead && h->hci.ops->acl_pending(h->hci.ctx) > 0 && now_ms() < deadline) pump(h, 2);
@@ -2751,7 +2753,10 @@ void host_power_off(host_t *h, int slot)
     le_scan_stop(h);
     for (i = 0; i < HOST_MAX_PADS; i++)
         others |= &h->links[i] != l && h->links[i].used && !h->links[i].off_at && !h->links[i].disconnecting;
-    if (!others) finish_data(h, 60);
+    /* 60 ms were not enough for the 20 reads: a Pro Controller, 60 inputs a second, left
+     * 14 of them, closing cancelled those (see hci_usb.c), and the next DualSense did
+     * not get through to the PS5. */
+    if (!others) finish_data(h, T_FINISH_DATA);
     if (!l->used || l->disconnecting) return;
     if (l->le) {                        /* it may go on advertising for a moment */
         memcpy(h->le_off[h->le_off_next].addr, l->addr, 6);
@@ -2926,7 +2931,10 @@ void host_close(host_t *h)
         /* When nothing is going on the system reads the events, and got the
          * pads' confirmation that they are off: this waited for it in vain. */
         for (i = 0; i < HOST_MAX_PADS && !h->links[i].used; i++) {}
-        if (i < HOST_MAX_PADS) reads_full(h);
+        if (i < HOST_MAX_PADS) {
+            reads_full(h);
+            finish_data(h, T_FINISH_DATA);      /* while all of them still send */
+        }
         le_shutdown(h);         /* before the links are let go: it cancels a call in progress */
         for (i = 0; i < HOST_MAX_PADS; i++) {
             if (!h->links[i].used || !h->links[i].ready) continue;

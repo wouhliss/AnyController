@@ -106,7 +106,7 @@ A DualSense is paired and connected as usual, by cable or from the PS5's setting
 - **The PS5 takes four controllers at most**, the ones connected through AnyController included (a pair of Joy-Cons is one). A message says so if another one calls. Turn one off first.
 - **They all share one Bluetooth chip.** Next to some DualSense controllers, usually from the second one on, a part of the input is lost on both sides, because each packet reaches either the PS5 or AnyController. Both keep enough to play: about 100 inputs a second for the DualSense, and about three quarters of what the others send. A controller connected by cable takes no part in this.
 
-If a DualSense is lit but does nothing, turn it off and on. If that doesn't help, turn the console off completely (not rest mode) and on again.
+If a DualSense is lit but does nothing, turn it off and on. If that doesn't help, turn the console off completely (not rest mode) and on again. Do the same if one doesn't connect after a version before 0.6.0 was running: those could disturb the PS5's own Bluetooth when they stopped.
 
 If you'd rather have AnyController handle a DualSense, hold Create + PS until it blinks fast. It then works like any other controller here, without rumble, adaptive triggers, motion and touch gestures. Pair it by cable to give it back to the PS5.
 

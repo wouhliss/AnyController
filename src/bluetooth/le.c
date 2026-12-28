@@ -580,14 +580,21 @@ static int ask_every(host_t *h, link_t *l, int interval)
 
 static void share_the_air(host_t *h, long now)
 {
-    int i, classic = h->system_pads, crowd;
+    int i, classic = h->system_pads, crowd = h->crowd;
 
     if (now < h->yield_until || now < h->acl_hold_until) {      /* a pause is nobody's fault */
         for (i = 0; i < HOST_MAX_PADS; i++) h->links[i].le_s.rate_at = 0;
         return;
     }
     for (i = 0; i < HOST_MAX_PADS; i++) classic += h->links[i].used && !h->links[i].le;
-    crowd = classic >= CROWD;
+    if ((classic >= CROWD) == crowd) {
+        h->crowd_at = 0;
+    } else if (!h->crowd_at) {
+        h->crowd_at = now;
+    } else if (now - h->crowd_at >= T_CROWD) {
+        h->crowd = crowd = !crowd;
+        h->crowd_at = 0;
+    }
     for (i = 0; i < HOST_MAX_PADS; i++) {
         link_t *l = &h->links[i];
         le_link *e = &l->le_s;
@@ -676,6 +683,15 @@ void le_on_meta(host_t *h, const unsigned char *ev, int len)
 
     case 0x02:  /* Advertising Report: one report per event, in practice */
         if (len >= 3 && ev[1] >= 1) on_advert(h, ev + 2, len - 2);
+        break;
+
+    case 0x03:  /* Connection Update Complete, AnyController: see share_the_air() */
+        if (len < 10) break;
+        l = link_by_handle(h, le16(ev + 2) & 0x0FFF);
+        if (!l || !l->le_s.ns2) break;
+        if (ev[1] == 0) l->le_s.interval = le16(ev + 4) <= LE_FAST ? LE_FAST : LE_SHARED;
+        else if (l->le_s.interval) l->le_s.interval = LE_FAST + LE_SHARED - l->le_s.interval;
+        log_line("%s: input every %u x 1.25 ms now (status %#04x)", pad_label(l), le16(ev + 4), ev[1]);
         break;
 
     case 0x07:  /* Data Length Change */

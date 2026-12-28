@@ -82,7 +82,9 @@
 #define SYS_HANDLE_FIRST 0x32   /* the chip numbers its Classic links from here, */
 #define SYS_HANDLES        12   /* and this many are looked at */
 #define T_ASIDE_PLAYING 20000   /* the PS5 is searching while pads of ours are connected: they pause this long */
-#define T_FINISH_DATA     600   /* our reads of data are given this long to finish before a call is handed over */
+#define T_FINISH_DATA     600   /* our reads of data are given this long to finish before a call is handed over, */
+                                /* ... and before the last pad is switched off: later nothing would finish them */
+#define T_FINISH_STOP     350   /* when stopping, this much is kept for the rest */
 #define T_ASIDE_TOLD    12000   /* a DualSense told to call again calls the PS5 itself: our pads pause this long */
 #define T_REFUSED       60000   /* ... which is done if the PS5 did not take a call handed over this recently */
 #define T_CUT            1000   /* nothing is read this long after a link of the PS5's was ended for it */
@@ -163,6 +165,7 @@
 #define LE_FAST             6   /* a Switch 2 pad is asked for its input every 7.5 ms, */
 #define LE_SHARED          12   /* ... or every 15 with CROWD Classic controllers around: a pair of Joy-Cons */
 #define CROWD               2   /* at 7.5 takes up to half of the air, and the others lag behind */
+#define T_CROWD          2000   /* ... if that is still so after this long: the count is off for a moment when a pad joins */
 #define T_RATE           5000   /* what arrives is counted over this long */
 #define LE_POOR            35   /* fewer inputs a second are too few: the other interval is tried, */
 #define LE_TRIES            3   /* ... so many times, and then the better one is kept */
@@ -437,6 +440,8 @@ struct host {
     unsigned known_links;       /* the PS5's links, by bit, */
     long known_at;              /* when they were looked up; 0: not yet, or out of date */
     int system_pads;            /* controllers of its own that the PS5 has */
+    int crowd;                  /* see share_the_air() */
+    long crowd_at;
     int system_full;            /* the PS5 has as many controllers as it takes */
     int check_link;             /* the link of the controller that the PS5 got last, or -1 if not known */
     int cut_due;                /* host_poll() is to end it */
@@ -475,6 +480,7 @@ struct host {
 const char *addr_str(const unsigned char *a);
 int  send_cmd(host_t *h, unsigned op, const void *p, int len);
 int  hci_sync(host_t *h, unsigned op, const void *p, int plen);
+link_t *link_by_handle(host_t *h, unsigned handle);
 link_t *link_by_addr(host_t *h, const unsigned char *a);
 link_t *link_new(host_t *h, const unsigned char *addr);
 void link_free(host_t *h, link_t *l);
