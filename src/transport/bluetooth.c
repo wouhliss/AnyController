@@ -7,6 +7,7 @@
 #include "../../include/controller.h"
 #include "../../include/pad_convert.h"
 #include "../../include/players.h"
+#include "../../include/usbpf.h"
 #include "../../include/vpad.h"
 
 #include "../bluetooth/hci_usb.h"
@@ -15,16 +16,10 @@
 #include "../bluetooth/util.h"
 
 #include <errno.h>
-#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
-#include <sys/ioctl.h>
-#include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/time.h>
 #include <sys/types.h>
-#include <net/if.h>
-#include <net/bpf.h>
 #include <unistd.h>
 
 #define STATE_DIR      "/data/anycontroller"
@@ -776,31 +771,6 @@ static void search(long now)
         next_search_ms = now + 500;     /* busy with a pad, or standing aside */
 }
 
-/* Test versions: whether this kernel lets a process watch the USB traffic without
- * taking part in it (usbpf). That would end all sharing. Nothing is captured. */
-static void look_for_usbpf(void)
-{
-    static const char *const nodes[] = { "/dev/bpf", "/dev/bpf0" };
-    char found[96] = "";
-    int fd = -1;
-
-    for (size_t i = 0; i < sizeof(nodes) / sizeof(nodes[0]) && fd < 0; i++)
-        fd = open(nodes[i], O_RDWR);
-    if (fd < 0) {
-        log_line("usbpf: no /dev/bpf (errno %d)", errno);
-        return;
-    }
-    for (int i = 0; i < 4; i++) {
-        struct ifreq ifr;
-        memset(&ifr, 0, sizeof(ifr));
-        snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "usbus%d", i);
-        if (ioctl(fd, BIOCSETIF, &ifr) == 0)
-            snprintf(found + strlen(found), sizeof(found) - strlen(found), " usbus%d", i);
-    }
-    log_line("usbpf: /dev/bpf is there, USB buses to watch:%s", found[0] ? found : " none");
-    close(fd);
-}
-
 /* ---- the chip ------------------------------------------------------------ */
 
 static void close_chip(void)
@@ -865,7 +835,7 @@ void bt_init(const BtHooks *h)
     if (ANYCONTROLLER_TEST) {
         log_screen(hooks.notify);
         console_log_copy(PS5_LOG_PATH);
-        look_for_usbpf();
+        usbpf_look(STATE_DIR);
     } else {                    /* what test versions left: it holds user names */
         unlink(PS5_LOG_PATH);
         unlink(PS5_LOG_PATH ".1");

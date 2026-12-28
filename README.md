@@ -116,7 +116,7 @@ If you'd rather have AnyController handle a DualSense, hold Create + PS until it
 
 ### Test versions
 
-Versions with a suffix, such as `0.5.1-beta.1`, show numbered `[debug …]` messages on the screen. They also keep a copy of everything the PS5 logs in `/data/anycontroller/ps5.log` (`ps5.log.1` is the run before). It can include user names and what you were running, so look through it before you post it anywhere public. Final versions do neither, and delete that copy.
+Versions with a suffix, such as `0.5.1-beta.1`, show numbered `[debug …]` messages on the screen. They also keep a copy of everything the PS5 logs in `/data/anycontroller/ps5.log` (`ps5.log.1` is the run before). It can include user names and what you were running, so look through it before you post it anywhere public. Final versions do neither, and delete that copy. When they start, they also look for a way to listen to the Bluetooth chip without taking anything from the PS5 (FreeBSD's `usbpf`), and log what they find in lines that begin with `usbpf:`.
 
 ### The DualSense blinking blue
 
