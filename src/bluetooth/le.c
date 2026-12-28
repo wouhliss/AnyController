@@ -555,32 +555,68 @@ void le_scan_stop(host_t *h)
     h->le_scanning = 0;
 }
 
-/* AnyController: how often the Switch 2 pads are asked for their input. */
-static void share_the_air(host_t *h, long now)
+/* AnyController: how often a Switch 2 pad is asked for its input. Next to a DualSense
+ * of the PS5's one of two Joy-Cons, each asked every 15 ms, got 11 inputs a second
+ * through of 66 while the other had 48: its turn on the air fell together with
+ * someone else's. So what arrives is counted, and a pad that gets too little is
+ * asked at the other interval, which also moves its turn. */
+static int ask_every(host_t *h, link_t *l, int interval)
 {
-    int i, classic = h->system_pads, want;
     uint8_t p[14];
 
-    if (now < h->yield_until) return;
+    put16(p, l->handle);
+    put16(p + 2, (unsigned)interval);
+    put16(p + 4, (unsigned)interval);
+    put16(p + 6, 0);                    /* no latency */
+    put16(p + 8, 400);                  /* as in le_create() */
+    put16(p + 10, 0);
+    put16(p + 12, 3);
+    if (!send_cmd(h, OP_LE_CONN_UPDATE, p, 14)) return 0;
+    log_line("%s: asked for its input every %s ms", pad_label(l), interval == LE_FAST ? "7.5" : "15");
+    l->le_s.interval = interval;
+    l->le_s.rate_at = 0;                /* counted anew */
+    return 1;
+}
+
+static void share_the_air(host_t *h, long now)
+{
+    int i, classic = h->system_pads, crowd;
+
+    if (now < h->yield_until || now < h->acl_hold_until) {      /* a pause is nobody's fault */
+        for (i = 0; i < HOST_MAX_PADS; i++) h->links[i].le_s.rate_at = 0;
+        return;
+    }
     for (i = 0; i < HOST_MAX_PADS; i++) classic += h->links[i].used && !h->links[i].le;
-    want = classic >= CROWD ? LE_SHARED : LE_FAST;
+    crowd = classic >= CROWD;
     for (i = 0; i < HOST_MAX_PADS; i++) {
         link_t *l = &h->links[i];
-        if (!l->used || !l->le_s.ns2 || !l->ready || l->off_at || l->disconnecting) continue;
-        if (!l->le_s.interval) l->le_s.interval = LE_FAST;          /* as it was called, see le_create() */
-        if (l->le_s.interval == want || (l->le_s.t_interval && now - l->le_s.t_interval < T_INTERVAL)) continue;
-        put16(p, l->handle);
-        put16(p + 2, (unsigned)want);
-        put16(p + 4, (unsigned)want);
-        put16(p + 6, 0);
-        put16(p + 8, 400);
-        put16(p + 10, 0);
-        put16(p + 12, 3);
-        if (!send_cmd(h, OP_LE_CONN_UPDATE, p, 14)) continue;
-        l->le_s.interval = want;
-        l->le_s.t_interval = now;
-        log_line("%s: asked for its input every %s ms", pad_label(l), want == LE_FAST ? "7.5" : "15");
-        return;                 /* one at a time: the chip drops a command that comes too soon */
+        le_link *e = &l->le_s;
+        int now_at, other;
+        if (!l->used || !e->ns2 || !l->ready || l->off_at || l->disconnecting) continue;
+        if (!e->interval) e->interval = LE_FAST;        /* as in le_create() */
+        now_at = e->interval == LE_FAST ? 0 : 1;
+        other = now_at ? LE_FAST : LE_SHARED;
+        if (e->crowd != crowd) {
+            e->crowd = crowd;
+            e->tries = 0;
+            e->rate[0] = e->rate[1] = 0;
+            e->rate_at = 0;
+            /* One at a time: the chip drops a command that comes too soon. */
+            if (e->interval != (crowd ? LE_SHARED : LE_FAST) && ask_every(h, l, other)) return;
+        }
+        if (!e->rate_at) {
+            e->rate_at = now;
+            e->n_rate = l->n_rx;
+            continue;
+        }
+        if (now - e->rate_at < T_RATE) continue;
+        e->rate[now_at] = (l->n_rx - e->n_rate) * 1000 / (unsigned)(now - e->rate_at);
+        e->rate_at = now;
+        e->n_rate = l->n_rx;
+        if (e->rate[now_at] >= LE_POOR || e->tries > LE_TRIES) continue;
+        if (e->tries++ == LE_TRIES && e->rate[!now_at] <= e->rate[now_at]) continue;
+        log_line("%s: only %u inputs a second arrive", pad_label(l), e->rate[now_at]);
+        if (ask_every(h, l, other)) return;
     }
 }
 

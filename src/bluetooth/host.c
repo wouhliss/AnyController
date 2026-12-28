@@ -32,7 +32,7 @@ const char *addr_str(const unsigned char *a)
 static int reads_full(host_t *h);
 static void pump(host_t *h, int timeout_ms);
 static void system_pairs(host_t *h, const char *how);
-static void system_data(host_t *h, unsigned handle, long now);
+static void system_data(host_t *h, unsigned handle);
 
 /* None are kept while idle: a command opens them all for a while, so that its
  * reply is read. */
@@ -43,32 +43,8 @@ static void reads_for(host_t *h, int n)
     h->reads_now = n;
 }
 
-/* Test versions: answers to commands that only the PS5 can have sent. */
-static uint16_t sent_ops[64] = { OP_READ_BUFFER_SIZE, OP_ACCEPT_CONNECTION, OP_WRITE_SCAN_ENABLE, OP_DISCONNECT };
-
-static void note_sent(unsigned op)
-{
-    int i;
-
-    for (i = 0; i < 63 && sent_ops[i] && sent_ops[i] != op; i++) {}
-    sent_ops[i] = (uint16_t)op;
-}
-
-static void note_answer(unsigned op)
-{
-    static int left = 60;
-    int i;
-
-    if (!op || !log_testing() || left <= 0) return;
-    for (i = 0; i < 64; i++)
-        if (sent_ops[i] == op) return;
-    left--;
-    log_line("the answer to the PS5's command %#06x was read here", op);
-}
-
 int send_cmd(host_t *h, unsigned op, const void *p, int len)
 {
-    note_sent(op);
     if (h->reads_now < HOST_EV_READS) {
         h->full_reads_until = now_ms() + T_FULL_READS;
         reads_for(h, HOST_EV_READS);
@@ -982,18 +958,10 @@ static void note_report(link_t *l, int id);
 /* One input report, id first, from either transport. */
 void link_input(host_t *h, link_t *l, const unsigned char *rep, int len)
 {
-    long now = now_ms(), gap = now - l->t_rx;
     int r;
 
-    if (l->ready && l->n_rx++) {
-        l->n_late += gap >= 100;
-        if (gap > l->gap) {
-            l->gap = gap;
-            l->gap_why = l->why;
-        }
-    }
-    l->why = 0;
-    l->t_rx = now;
+    l->t_rx = now_ms();
+    l->n_rx++;
     if (!l->prof || len < 1) return;
     note_report(l, rep[0]);
     r = l->prof->parse(l->pctx.bytes, rep, len, &l->st);
@@ -1137,27 +1105,6 @@ static void on_frame(host_t *h, link_t *l, unsigned cid, const unsigned char *d,
     else on_hid(h, l, c, d, len);
 }
 
-/* Test versions: packets of the PS5's own controllers that are not input. Only
- * what kind they are, never what is in them. */
-static void note_packet(unsigned handle, const unsigned char *p, int len)
-{
-    static struct { unsigned handle, cid; unsigned char kind, id; } seen[40];
-    static int n;
-    unsigned cid;
-    int i;
-
-    if (!log_testing() || len < 6 || n == 40 || handle >= LE_HANDLE_FIRST) return;
-    cid = le16(p + 2);
-    for (i = 0; i < n; i++)
-        if (seen[i].handle == handle && seen[i].cid == cid && seen[i].kind == p[4] && seen[i].id == p[5]) return;
-    seen[n].handle = handle;
-    seen[n].cid = cid;
-    seen[n].kind = p[4];
-    seen[n++].id = p[5];
-    log_line("read here of the PS5's link %#x: channel %#x, kind %#04x, report %#04x, %u bytes", handle, cid, p[4], p[5],
-             le16(p));
-}
-
 static void on_acl(host_t *h, const unsigned char *pkt, int len)
 {
     unsigned hdr;
@@ -1170,10 +1117,7 @@ static void on_acl(host_t *h, const unsigned char *pkt, int len)
     dlen = (int)le16(pkt + 2);
     l = link_by_handle(h, hdr);
     if (!l) {
-        if (4 + dlen == len) {
-            system_data(h, hdr & 0x0FFF, now_ms());
-            if (pb != 1) note_packet(hdr & 0x0FFF, pkt + 4, dlen);
-        }
+        if (4 + dlen == len) system_data(h, hdr & 0x0FFF);
         return;
     }
     if (4 + dlen > len) {               /* cut short; the start may do (AnyController) */
@@ -1657,8 +1601,6 @@ static void pass_the_call_on(host_t *h)
         send_cmd(h, OP_REJECT_CONNECTION, p, 7);
     }
     h->call_held = 0;
-    h->call_at = now_ms();
-    h->call_helped = 0;
     h->call_until = now_ms() + (h->call_handed ? T_HANDED : T_TOLD_AGAIN);
     log_show("%s calls the PS5: %s", addr_str(h->call_addr), h->call_handed ? "handed to it" : "turned down");
 }
@@ -1703,11 +1645,10 @@ static void call_failed(host_t *h)
 /* ---- the PS5's buffers ----
  *
  * The chip reports each packet that it has sent, and whoever sent it may then send
- * another. A report about a packet of the PS5's that is read here is one buffer less
- * for the PS5, for good: after PS5_BUFFERS of them it cannot send any more. Its
- * controllers stay connected but do nothing, new ones do not get past their
- * lights, and it takes a restart. So each of them is given back: a packet that says
- * nothing is sent to that controller, and the report about it is the PS5's. */
+ * another. A report about a packet of the PS5's that is read here, some 3 to 10 in 30 s
+ * next to a DualSense, may be one buffer less for the PS5 for good. So each of them is
+ * given back: a packet that says nothing is sent to that controller, and the report
+ * about it is the PS5's. */
 static int give_back(host_t *h, int link)
 {
     /* L2CAP: an echo response that nobody asked for, which is to be ignored */
@@ -1720,7 +1661,6 @@ static int give_back(host_t *h, int link)
     h->br.credits--;                            /* back after INFLIGHT_MS: its report is not ours */
     if (h->br.count < INFLIGHT_MAX) h->br.inflight[(h->br.head + h->br.count++) % INFLIGHT_MAX] = now_ms();
     h->gave_at = now_ms();
-    h->n_given++;
     return 1;
 }
 
@@ -1729,16 +1669,7 @@ static void settle(host_t *h, long now)
     int i;
 
     if (h->reads_now > 0 || !h->hci.ops->event_pending || h->hci.ops->event_pending(h->hci.ctx) > 0 ||
-        h->call_held || now - h->gave_at < T_GIVE_BACK) return;
-    if (h->call_until && h->call_handed) {
-        /* The PS5 does not get on with the call. If it is out of buffers, from
-         * a version that did not give them back, this gets it going again. */
-        if (h->call_helped < PS5_BUFFERS && h->call_link >= 0 && now - h->call_at > T_NO_ANSWER) {
-            if (!h->call_helped) log_line("no sign of the PS5: giving it %d buffers back", PS5_BUFFERS);
-            h->call_helped += give_back(h, h->call_link);
-        }
-        return;
-    }
+        h->call_held || h->call_until || now - h->gave_at < T_GIVE_BACK) return;
     for (i = 0; i < SYS_HANDLES; i++) {
         if (h->owed[i] <= 0 || link_by_handle(h, SYS_HANDLE_FIRST + (unsigned)i)) continue;
         h->owed[i] -= give_back(h, i);
@@ -1880,24 +1811,10 @@ static int was_ours(const host_t *h, unsigned handle)
 
 /* A packet of a link of the system's came here. The first DualSense may have a way of
  * its own, but the input of the next ones comes this way. */
-static void system_data(host_t *h, unsigned handle, long now)
+static void system_data(host_t *h, unsigned handle)
 {
-    int i, k = 0;
-
-    if (handle >= LE_HANDLE_FIRST) return;      /* one of ours, just opened or closed */
-    if (was_ours(h, handle)) return;
-    h->sys_packets++;
-    h->sys_data_at = now;
-    for (i = 0; i < 4; i++) {
-        if (h->sys_link[i].handle == handle && h->sys_link[i].seen) {
-            h->sys_link[i].seen = now;
-            return;
-        }
-        if (h->sys_link[i].seen < h->sys_link[k].seen) k = i;
-    }
-    h->sys_link[k].handle = handle;
-    h->sys_link[k].seen = now;
-    log_line("data of the PS5's own link %#05x came here", handle);
+    /* else one of ours, just opened or closed */
+    if (handle < LE_HANDLE_FIRST && !was_ours(h, handle)) h->sys_data_at = now_ms();
 }
 
 void host_system_count(host_t *h, int others, int full)
@@ -1983,27 +1900,6 @@ static void finish_data(host_t *h, int ms)
     while (!h->dead && h->hci.ops->acl_pending(h->hci.ctx) > 0 && now_ms() < deadline) pump(h, 2);
 }
 
-/* Test versions: the system's events that were read here, never their contents
- * (one holds a key). */
-static void note_taken(const host_t *h, const unsigned char *ev, int len)
-{
-    static int left = 200;
-    int at;
-
-    if (!log_testing() || left <= 0) return;
-    switch (ev[0]) {
-    case 0x03: at = 5; break;
-    case 0x36: at = 3; break;
-    case 0x04: case 0x16: case 0x17: case 0x18: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: at = 2; break;
-    default: return;
-    }
-    if (len < at + 6) return;
-    for (int i = 0; i < HOST_MAX_PADS; i++)
-        if (h->links[i].used && memcmp(h->links[i].addr, ev + at, 6) == 0) return;
-    left--;
-    log_line("read here: event %#04x about %s", ev[0], addr_str(ev + at));
-}
-
 /* Validate only discovery events. A plausible header is not proof of
  * framing, so never scan payload bytes for a guessed next HCI event. */
 static int inquiry_record_valid(const unsigned char *rec)
@@ -2057,7 +1953,6 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
     if ((ev[0] == 0x02 || ev[0] == 0x22 || ev[0] == 0x2f) && !inquiry_valid(ev, len)) {
         return;
     }
-    note_taken(h, ev, len);
     if ((ev[0] == 0x01 || ev[0] == 0x02 || ev[0] == 0x22 || ev[0] == 0x2f) &&
         !h->inquiring && now_ms() >= h->inq_ours_until) {
         system_pairs(h, "the PS5 is searching");
@@ -2268,7 +2163,6 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
 
     case 0x0E:  /* Command Complete: credits, opcode, return parameters */
         if (len < 6) break;
-        note_answer(le16(ev + 3));
         if (le16(ev + 3) == OP_READ_RSSI && h->asked) {
             l = h->asked;
             h->asked = NULL;
@@ -2283,7 +2177,6 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
         break;
 
     case 0x0F:  /* Command Status: status, credits, opcode */
-        if (len >= 6) note_answer(le16(ev + 4));
         if (len >= 6 && le16(ev + 4) == OP_INQUIRY) {
             long now = now_ms();
             if (ev[2]) log_line("inquiry: controller answered status %#04x", ev[2]);
@@ -2388,7 +2281,6 @@ static void on_event(host_t *h, const unsigned char *ev, int len)
             else if (handle >= SYS_HANDLE_FIRST && handle < SYS_HANDLE_FIRST + SYS_HANDLES && !was_ours(h, handle)) {
                 int *owed = &h->owed[handle - SYS_HANDLE_FIRST];
                 *owed = *owed + done > PS5_BUFFERS ? PS5_BUFFERS : *owed + done;
-                h->n_owed += (unsigned)done;
             }
         }
         break;
@@ -2725,37 +2617,6 @@ int host_search(host_t *h, int ms)
     return 1;
 }
 
-/* Test versions: how the input of each pad arrives, and what went on during the
- * longest gap. */
-static void stats(host_t *h, long now)
-{
-    int i, why = 0;
-
-    if (!log_testing()) return;
-    if (h->inquiring) why |= WHY_SEARCH;
-    if (now < h->acl_hold_until) why |= WHY_PAUSE;
-    if (h->listen_end) why |= WHY_LISTEN;
-    for (i = 0; i < HOST_MAX_PADS; i++)
-        if (h->links[i].used && !h->links[i].ready) why |= WHY_LINKING;
-    for (i = 0; i < HOST_MAX_PADS; i++) h->links[i].why |= why;
-    if (now < h->stats_at) return;
-    for (i = 0; i < HOST_MAX_PADS && h->stats_at; i++) {
-        link_t *l = &h->links[i];
-        if (!l->used || !l->ready || !l->n_rx) continue;
-        log_line("input of slot %d: %u a second, %u gaps of 100 ms or more, the longest %ld ms%s%s%s%s", i,
-                 l->n_rx * 1000 / T_STATS, l->n_late, l->gap, l->gap_why & WHY_SEARCH ? ", searching" : "",
-                 l->gap_why & WHY_PAUSE ? ", paused" : "", l->gap_why & WHY_LISTEN ? ", listening" : "",
-                 l->gap_why & WHY_LINKING ? ", another one connecting" : "");
-        l->n_rx = l->n_late = 0;
-        l->gap = 0;
-    }
-    if (h->sys_packets || h->n_owed || h->n_given)
-        log_line("of the PS5's controllers: %u packets and %u reports read here, %u given back", h->sys_packets,
-                 h->n_owed, h->n_given);
-    h->sys_packets = h->n_owed = h->n_given = 0;
-    h->stats_at = now + T_STATS;
-}
-
 void host_poll(host_t *h, int timeout_ms)
 {
     long now;
@@ -2765,7 +2626,6 @@ void host_poll(host_t *h, int timeout_ms)
 
     pump(h, timeout_ms);
     now = now_ms();
-    stats(h, now);
     /* Event reads: all of them while pairing or waiting for a reply, none
      * while idle. */
     if (!h->dead) {

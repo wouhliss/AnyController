@@ -423,7 +423,6 @@ static void op_yield(void *ctx, int ms)
     c->t_drain = now_ms();
     c->drain_seen = c->ev_done;
     c->drain_tries = 1;
-    log_line("usb: event reads left to the system for %d ms", ms);
 }
 
 static int op_next_event(void *ctx, unsigned char *out, int max)

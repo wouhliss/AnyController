@@ -100,29 +100,25 @@ Joy-Con 2 and the Switch 2 Pro Controller connect over Bluetooth only; a cable j
 
 ### DualSense controllers next to it
 
-A DualSense is paired and connected as usual, by cable or from the PS5's settings, also while AnyController runs. Both use the same Bluetooth chip, so:
+A DualSense is paired and connected as usual, by cable or from the PS5's settings, also while AnyController runs. One press of its PS button connects it, usually within 7 seconds.
 
-- **Usually it connects by itself**, within 7 seconds or so.
-- **If Bluetooth controllers are connected through AnyController**, or a Switch Pro Controller was just switched off, AnyController hears the DualSense first and hands its call to the PS5. One press of the PS button is enough. The other controllers pause meanwhile, for a few seconds.
+- **The other Bluetooth controllers pause for 4 to 5 seconds** while a DualSense connects. The PS5 checks that it is genuine, and AnyController reads nothing until that is done. If a message says that the check failed, turn that DualSense off and press its PS button again.
 - **The PS5 takes four controllers at most**, the ones connected through AnyController included (a pair of Joy-Cons is one). A message says so if another one calls. Turn one off first.
-- **They all share one Bluetooth chip.** What a controller sends is read either by the PS5 or by AnyController, never by both. The first DualSense may have a way of its own, but a second one shares it with the Bluetooth controllers here. AnyController lets both sides have enough: some 95 inputs a second for that DualSense, and about three quarters of what the others send. A controller connected by cable takes no part in this.
-- With two or more DualSense or Pro Controllers around, AnyController asks Joy-Con 2 for their input every 15 ms instead of 7.5, to leave more air for the others.
-- **The PS5 checks that a DualSense is genuine** in the first 2 seconds. AnyController reads nothing until that is done. Up to version 0.5.1-beta.10 it disturbed the check, and the DualSense stayed lit but did nothing after about a minute. If a message says that the PS5 could not check a DualSense, press its PS button again.
-- Up to version 0.5.1-beta.3, AnyController could leave the PS5 unable to hear any DualSense that connected later, even by cable and even after it was stopped. If that happened, turn the console off completely (not rest mode) and on again.
+- **They all share one Bluetooth chip.** Next to some DualSense controllers, usually from the second one on, a part of the input is lost on both sides, because each packet reaches either the PS5 or AnyController. Both keep enough to play: about 100 inputs a second for the DualSense, and about three quarters of what the others send. A controller connected by cable takes no part in this.
 
-Handing over was seen working with version 0.5.1-beta.8: 2.3 seconds with one press, next to a pair of Joy-Cons, a Switch Pro Controller and another DualSense.
+If a DualSense is lit but does nothing, turn it off and on. If that doesn't help, turn the console off completely (not rest mode) and on again.
 
 If you'd rather have AnyController handle a DualSense, hold Create + PS until it blinks fast. It then works like any other controller here, without rumble, adaptive triggers, motion and touch gestures. Pair it by cable to give it back to the PS5.
 
 ### Test versions
 
-Versions with a suffix, such as `0.5.1-beta.1`, show numbered `[debug …]` messages on the screen. They also keep a copy of everything the PS5 logs in `/data/anycontroller/ps5.log` (`ps5.log.1` is the run before). It can include user names and what you were running, so look through it before you post it anywhere public. Final versions do neither, and delete that copy.
+Versions with a suffix, such as `0.6.1-beta.1`, show numbered `[debug …]` messages on the screen. They also keep a copy of everything the PS5 logs in `/data/anycontroller/ps5.log` (`ps5.log.1` is the run before). It can include user names and what you were running, so look through it before you post it anywhere public. Final versions do neither, and delete that copy.
 
 ### The DualSense blinking blue
 
 The DualSense shares the Bluetooth chip with these controllers. In AnyPad PS5 and projects based on it, a DualSense that switches off can stay blinking blue until the console restarts: the payload reads the "disconnected" event meant for the PS5, which then believes the DualSense is still there.
 
-This fork leaves those events to the PS5 most of the time: while it searches or waits for a controller, it listens for up to a third of it, and it stops when the PS5 announces a disconnection. **This has not been confirmed on a console yet.** Until it is, the safe setting is **Settings → System → Power Saving → Set Time Until Controllers Turn Off → Don't Turn Off**.
+This fork leaves those events to the PS5 most of the time, and stops listening when the PS5 announces a disconnection. **It has not been confirmed that this is enough in every case.** To be safe, set **Settings → System → Power Saving → Set Time Until Controllers Turn Off → Don't Turn Off**.
 
 ## Button mapping
 
@@ -165,11 +161,11 @@ On Windows, `build_ps5.sh` runs the same build from WSL.
 Every push to `main` is built, with the latest release of the PS5 payload SDK, by the [Build workflow](.github/workflows/build.yml), and the ELF is attached to the run as an artifact. To publish a release, bump the version in [`include/anycontroller.h`](include/anycontroller.h), commit, then push a matching tag:
 
 ```bash
-git tag v0.5.0
-git push origin v0.5.0
+git tag v0.6.0
+git push origin v0.6.0
 ```
 
-The [Release workflow](.github/workflows/release.yml) builds the payload and publishes a GitHub release with the ELF, checksums and Payload Manager metadata. It refuses to publish if the tag doesn't match the version in the header. A version with a suffix, such as `v0.5.1-beta.1`, is published as a pre-release.
+The [Release workflow](.github/workflows/release.yml) builds the payload and publishes a GitHub release with the ELF, checksums and Payload Manager metadata. It refuses to publish if the tag doesn't match the version in the header. A version with a suffix, such as `v0.6.1-beta.1`, is published as a pre-release.
 
 ## How it works
 
@@ -181,7 +177,7 @@ The [Release workflow](.github/workflows/release.yml) builds the payload and pub
 - **USB access:** the PS5 has no `uhid` device. Controllers appear only as FreeBSD `ugen` nodes (`/dev/usb/B.A.E`). AnyController identifies devices by their USB descriptor (known controllers by ID, others by the kind of interface they have), detaches Sony's HID driver, claims the interface and reads reports from the interrupt endpoints. See [`src/transport/usb.c`](src/transport/usb.c).
 - **Switch Pro Controller:** over USB it drops off the bus every second or so until the host sends the USB handshake and the "no timeout" command. The driver sends the same sequence as Linux's `hid-nintendo`, then enables full 0x30 reports and the motion sensor. See [`src/controllers/switch_pro.c`](src/controllers/switch_pro.c).
 - **Xbox 360 / XInput:** standard 20-byte input reports. The driver sends the player-LED command on connect, which also makes multi-mode dongles stay in X-input mode instead of cycling. See [`src/controllers/xbox360.c`](src/controllers/xbox360.c).
-- **Bluetooth:** the HCI endpoints of the internal chip (`/dev/ugen0.2`) are read alongside Sony's driver, without detaching it. Each packet goes to whichever reader is first, so the host keeps many reads pending while it needs them, none otherwise, and retries what it misses. See [`src/transport/bluetooth.c`](src/transport/bluetooth.c) and [`src/bluetooth/`](src/bluetooth/NOTICE.md).
+- **Bluetooth:** the HCI endpoints of the internal chip (`/dev/ugen0.2`) are read alongside Sony's driver, without detaching it. Each packet goes to whichever reader is first, so the host keeps reads pending only while it needs them, shares them out next to a DualSense, hands over a DualSense that calls, and retries what it misses. See [`src/transport/bluetooth.c`](src/transport/bluetooth.c) and [`src/bluetooth/`](src/bluetooth/NOTICE.md).
 - **Xbox One / Series:** the PS5 enumerates these but never configures them. The driver does, then sends the start-up messages worked out by FGG-XSense. See [`src/controllers/xbox_one.c`](src/controllers/xbox_one.c).
 - **Brief drops:** if a controller drops off USB, its virtual DualSense is kept for 3 seconds. A quick reconnect then resumes on the same pad, without a disconnect or user re-pick.
 

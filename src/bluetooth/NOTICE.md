@@ -13,7 +13,11 @@ GPL-3.0-or-later. Changes made in December 2026 are marked `AnyController`:
   whole, so that the system gets the events of its own controllers;
 - a read that was started is never cancelled, which would also end the system
   driver's own (see `hci_usb.c`), but finished;
-- everything stands aside while a controller connects to the system.
+- a controller that calls reaches either the system or this host, never both; a
+  DualSense that was heard here is handed over to the system;
+- everything stands aside until the system has a new controller and has checked
+  it;
+- next to a DualSense of the system's, input is read in shares.
 
 | Files | From | Commit |
 |---|---|---|

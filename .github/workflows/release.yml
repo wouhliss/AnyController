@@ -1,6 +1,6 @@
 name: Release
 
-# Push a version tag (e.g. v0.1.0) and the payload is built and published as
+# Push a version tag (e.g. v0.6.0) and the payload is built and published as
 # a GitHub release, so users can download anycontroller.elf without a toolchain.
 on:
   push:
@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing tag to build and publish (e.g. v0.1.0)'
+        description: 'Existing tag to build and publish (e.g. v0.6.0)'
         required: true
 
 permissions:
@@ -117,6 +117,6 @@ jobs:
             **Before using Bluetooth**, set Settings > System > Power Saving > Set Time Until
             Controllers Turn Off > Don't Turn Off. A DualSense that switches off while
             Bluetooth is in use may stay blinking blue until the PS5 restarts. There is a fix
-            for this, but it has not been confirmed on a console yet: see the README.
+            for this, but it may not cover every case: see the README.
 
             Built with PS5 payload SDK ${{ env.SDK_VERSION }}. Verify your download against `SHA256SUMS`.

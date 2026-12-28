@@ -840,7 +840,7 @@ void bt_init(const BtHooks *h)
     mkdir(STATE_DIR, 0755);
     log_open(LOG_PATH);
     log_line("=== AnyController %s ===", ANYCONTROLLER_VERSION);
-    unlink(STATE_DIR "/onepress.txt");      /* of 0.5.1-beta.6 */
+    unlink(STATE_DIR "/onepress.txt");      /* of a test version */
     if (ANYCONTROLLER_TEST) {
         log_screen(hooks.notify);
         console_log_copy(PS5_LOG_PATH);

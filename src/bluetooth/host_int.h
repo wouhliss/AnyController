@@ -124,7 +124,6 @@
 #define PS_OURS_INTERVAL 0x0080 /* listening for calls ourselves: 11 ms every 80 */
 #define PS_OURS_WINDOW   0x0012
 #define PS_PLAY_INTERVAL 0x0100 /* ... every 160 while pads of ours are connected */
-#define T_STATS         30000   /* test versions: how the input arrives, this often */
 #define PS_SYS_INTERVAL     668 /* the system's own setting, if it cannot be told any more */
 #define PS_SYS_WINDOW       334
 #define INQUIRY_LEN         8   /* in units of 1.28 s */
@@ -145,15 +144,13 @@
  * 20 one was left with 18 a second and could not be used. */
 #define ACL_READS_SHARED    3   /* it keeps about 95 a second, and a Pro Controller 50 of its 66 */
 /* ... on average: one more or less, changed every few ms. Reads are served strictly in
- * turn and the controllers send at fixed times, so with always 3 the PS5's read can
- * meet the same controller again and again: a Joy-Con was left with 11 inputs a second
- * of 66, with gaps of up to 0.7 s, while the others had 50. */
+ * turn and the controllers send at fixed times, so with always 3 the PS5's read could
+ * meet the same controller again and again. */
 #define T_VARY              4   /* at least this long, */
 #define T_VARY_MORE         8   /* and up to this much longer */
 #define ACL_READS_LINKING   8   /* while a pad of ours is set up: a packet lost costs a second there */
 #define T_SHARED        10000   /* until none of its input has come for this long */
 #define T_GIVE_BACK         5   /* between two packets that give a lost report back */
-#define T_NO_ANSWER      3500   /* the PS5 did not get on with a call handed to it: it may be out of buffers */
 #define PS5_BUFFERS         8
 #define T_KNOWN_LINKS   20000   /* the PS5's links are counted this often */
 #define T_SILENT_STREAM  800    /* AnyController: a pad that streams all the time went silent: is its link up? */
@@ -166,7 +163,9 @@
 #define LE_FAST             6   /* a Switch 2 pad is asked for its input every 7.5 ms, */
 #define LE_SHARED          12   /* ... or every 15 with CROWD Classic controllers around: a pair of Joy-Cons */
 #define CROWD               2   /* at 7.5 takes up to half of the air, and the others lag behind */
-#define T_INTERVAL      10000   /* changed no more often than this */
+#define T_RATE           5000   /* what arrives is counted over this long */
+#define LE_POOR            35   /* fewer inputs a second are too few: the other interval is tried, */
+#define LE_TRIES            3   /* ... so many times, and then the better one is kept */
 #define LE_HANDLE_FIRST 0x200   /* the PS5's chip numbers its LE links from here */
 #define LE_HANDLES         8
 #define OP_LE_READ_CHANNEL_MAP 0x2015
@@ -270,8 +269,10 @@ typedef struct {
     int map_len;
 
     /* AnyController: a Nintendo Switch 2 controller, see ns2.c. */
-    int interval;                   /* asked for, in 1.25 ms */
-    long t_interval;
+    int interval;                   /* asked for, in 1.25 ms; 0: as it was called */
+    int crowd, tries;               /* see share_the_air() */
+    unsigned rate[2], n_rate;       /* inputs a second at LE_FAST and at LE_SHARED */
+    long rate_at;
     int ns2, ns2_sync;              /* it is one; it was in pairing mode */
     int ns2_state, ns2_cmd, ns2_tries;
     long ns2_t;
@@ -323,9 +324,7 @@ typedef struct {
 
     chan sdp, ctrl, intr;
     int ready, disconnecting;
-    unsigned n_rx, n_late;          /* test versions: inputs, and those after a gap of 100 ms or more */
-    long gap;                       /* the longest gap, ms, */
-    int gap_why, why;               /* and what went on during it, since the last input: WHY_* */
+    unsigned n_rx;                  /* AnyController: inputs, for share_the_air() */
     long t_rx, t_asked;             /* AnyController: last input, last "still there?" */
     long off_at;                    /* AnyController: told to switch off then, 0 if not */
     long off_again;             /* AnyController: when it was last told */
@@ -353,8 +352,6 @@ typedef struct {
     int seen_n[4];
     int pin_zero;                   /* "0000" was its PIN (legacy pairing) */
 } link_t;
-
-enum { WHY_SEARCH = 1, WHY_PAUSE = 2, WHY_LISTEN = 4, WHY_LINKING = 8 };
 
 struct host {
     hci_t hci;
@@ -405,7 +402,6 @@ struct host {
     long aside_again;               /* not before then for a pairing with the system */
     long inq_ours_until;            /* inquiry results that come later are the system's */
     int inq_fresh;                  /* none of ours was going on when this one was started */
-    struct { unsigned handle; long seen; } sys_link[4];     /* links of the system's that sent data */
     long opened_at;
     long acl_since;                 /* since when data is read: a pad of ours is linked */
     long acl_hold_until;
@@ -438,8 +434,6 @@ struct host {
     long call_until;            /* the PS5 has it by then, or it has not worked; 0: no call */
     long refused_at;            /* when the PS5 last did not take one that was handed over */
     int call_link;              /* its link, among the SYS_HANDLES, or -1 if not known */
-    long call_at;
-    int call_helped;
     unsigned known_links;       /* the PS5's links, by bit, */
     long known_at;              /* when they were looked up; 0: not yet, or out of date */
     int system_pads;            /* controllers of its own that the PS5 has */
@@ -448,12 +442,9 @@ struct host {
     int cut_due;                /* host_poll() is to end it */
     int owed[SYS_HANDLES];      /* "packets sent" reports of the PS5's that were read here */
     long gave_at;
-    unsigned n_owed, n_given;   /* for the log */
     int reads_vary;             /* see T_VARY */
     long vary_at;
     long sys_data_at;           /* the last input of a DualSense that was read here */
-    unsigned sys_packets;       /* data of the system's read here, for the log */
-    long stats_at;
     int reads_now;           /* event reads the transport keeps now */
     long full_reads_until;   /* a command was sent: all reads until its reply can come */
     int turned_down;         /* calls of the pad itself turned down in this search */

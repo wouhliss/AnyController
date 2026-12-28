@@ -10,6 +10,5 @@ void log_line(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
  * said how. Without that it is log_line(). */
 void log_show(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void log_screen(void (*show)(const char *fmt, ...));
-int  log_testing(void);
 
 #endif
